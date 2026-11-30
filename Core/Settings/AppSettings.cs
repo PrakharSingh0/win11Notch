@@ -91,4 +91,16 @@ public sealed class AppSettings
 
     /// <summary>Default snooze duration in minutes for active reminder pills.</summary>
     public int DefaultReminderSnoozeMinutes { get; set; } = 10;
+
+    /// <summary>Master switch for Win11Notch sound effects.</summary>
+    public bool NotificationSoundsEnabled { get; set; } = true;
+
+    /// <summary>Notification sound effects volume (0–100).</summary>
+    public int NotificationVolumePercent { get; set; } = 75;
+
+    /// <summary>Optional sprint time limit in minutes for Stopwatch (0 = Unlimited).</summary>
+    public int StopwatchGoalMinutes { get; set; } = 0;
+
+    /// <summary>Per-notification sound preset ID or custom audio file path keyed by NotificationSoundType name.</summary>
+    public Dictionary<string, string> NotificationSoundMap { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }

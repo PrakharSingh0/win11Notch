@@ -30,6 +30,10 @@ public sealed class SettingsService
             Current = await JsonSerializer.DeserializeAsync<AppSettings>(fs, JsonOpts) ?? new();
         }
         catch { Current = new(); }
+
+        Current.NotificationSoundMap = Current.NotificationSoundMap != null
+            ? new Dictionary<string, string>(Current.NotificationSoundMap, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     }
 
     public async Task SaveAsync()

@@ -2779,17 +2779,18 @@
                                                 </Button>
                                             </StackPanel>
 
-                                            <TextBlock Grid.Row="2" Text="Chime plays on completion" Foreground="#70FFFFFF" FontSize="10.5" HorizontalAlignment="Center"/>
+                                            <TextBlock Grid.Row="2" Text="Plays Countdown Complete alert at 00:00" Foreground="#70FFFFFF" FontSize="10.5" HorizontalAlignment="Center"/>
                                         </Grid>
 
                                         <!-- STOPWATCH -->
                                         <Grid Visibility="{Binding Timer.IsStopwatchMode, Converter={StaticResource BoolToVis}}">
                                             <Grid.RowDefinitions>
                                                 <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
                                                 <RowDefinition Height="*"/>
                                             </Grid.RowDefinitions>
 
-                                            <StackPanel Grid.Row="0" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,12">
+                                            <StackPanel Grid.Row="0" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,8">
                                                 <Button Style="{StaticResource MediaControlCircleBtn}" Command="{Binding Timer.ResetStopwatchCommand}" ToolTip="Reset">
                                                     <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE72C;" FontSize="12" Foreground="White"/>
                                                 </Button>
@@ -2816,7 +2817,31 @@
                                                 </Button>
                                             </StackPanel>
 
-                                            <Border Grid.Row="1" Background="#12FFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="10" Padding="6,4" Height="112">
+                                            <!-- Optional Time-Up Sprint Limit Alert Selector -->
+                                            <DockPanel Grid.Row="1" Margin="2,0,2,6" LastChildFill="True">
+                                                <Button Command="{Binding Timer.CycleStopwatchGoalCommand}" DockPanel.Dock="Right" Cursor="Hand" FocusVisualStyle="{x:Null}" ToolTip="Click to cycle stopwatch time limit alert">
+                                                    <Button.Template>
+                                                        <ControlTemplate TargetType="Button">
+                                                            <Border x:Name="bd" CornerRadius="7" Padding="8,2.5" Background="#16FFFFFF" BorderBrush="#28FFFFFF" BorderThickness="1">
+                                                                <TextBlock x:Name="txt" Text="{Binding DataContext.Timer.StopwatchGoalLabel, RelativeSource={RelativeSource AncestorType=Window}}" Foreground="#D0D4DC" FontSize="10" FontWeight="SemiBold"/>
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <DataTrigger Binding="{Binding DataContext.Timer.HasStopwatchGoal, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                                                                    <Setter TargetName="bd" Property="Background" Value="#2CFFD600"/>
+                                                                    <Setter TargetName="bd" Property="BorderBrush" Value="#75FFD600"/>
+                                                                    <Setter TargetName="txt" Property="Foreground" Value="#FFF2A0"/>
+                                                                </DataTrigger>
+                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                    <Setter TargetName="bd" Property="BorderBrush" Value="#FFFFFFFF"/>
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Button.Template>
+                                                </Button>
+                                                <TextBlock Text="Time-Up Alert" Foreground="#88FFFFFF" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            </DockPanel>
+
+                                            <Border Grid.Row="2" Background="#12FFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="10" Padding="6,4" Height="84">
                                                 <Grid>
                                                     <TextBlock Text="Tap flag icon to record lap splits" Foreground="#58FFFFFF" FontSize="10.5"
                                                                HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
@@ -3841,7 +3866,7 @@
                                                                 </StackPanel>
                                                             </DockPanel>
 
-                                                            <Border Background="#18000000" BorderBrush="#26FFFFFF" BorderThickness="1" CornerRadius="6" Padding="7,3">
+                                                            <Border Background="#18000000" BorderBrush="#26FFFFFF" BorderThickness="1" CornerRadius="6" Padding="7,3" Margin="0,0,0,5">
                                                                 <Grid>
                                                                     <TextBlock Text="Location or meeting link (optional)..." Foreground="#52FFFFFF" FontSize="10" VerticalAlignment="Center" IsHitTestVisible="False">
                                                                         <TextBlock.Style>
@@ -3859,6 +3884,27 @@
                                                                              Background="Transparent" Foreground="White" CaretBrush="#00E5FF" BorderThickness="0" FontSize="10.5"/>
                                                                 </Grid>
                                                             </Border>
+
+                                                            <Button Command="{Binding ToggleCalendarPlayChimeCommand}" Cursor="Hand" FocusVisualStyle="{x:Null}" HorizontalAlignment="Left" ToolTip="Play event sound chime when starting">
+                                                                <Button.Template>
+                                                                    <ControlTemplate TargetType="Button">
+                                                                        <Border x:Name="bd" CornerRadius="6" Padding="7,2.5" Background="#16FFFFFF" BorderBrush="#28FFFFFF" BorderThickness="1">
+                                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                                <TextBlock x:Name="ico" FontFamily="Segoe Fluent Icons" Text="&#xEA8F;" FontSize="9.5" Foreground="#B0B4BC" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                                                                                <TextBlock x:Name="txt" Text="Start Chime" FontSize="9.5" FontWeight="SemiBold" Foreground="#B0B4BC" VerticalAlignment="Center"/>
+                                                                            </StackPanel>
+                                                                        </Border>
+                                                                        <ControlTemplate.Triggers>
+                                                                            <DataTrigger Binding="{Binding DataContext.NewCalendarPlayChime, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                                                                                <Setter TargetName="bd" Property="Background" Value="#2400E5FF"/>
+                                                                                <Setter TargetName="bd" Property="BorderBrush" Value="#6800E5FF"/>
+                                                                                <Setter TargetName="ico" Property="Foreground" Value="#6EEFFF"/>
+                                                                                <Setter TargetName="txt" Property="Foreground" Value="#E6FBFF"/>
+                                                                            </DataTrigger>
+                                                                        </ControlTemplate.Triggers>
+                                                                    </ControlTemplate>
+                                                                </Button.Template>
+                                                            </Button>
                                                         </StackPanel>
                                                     </Border>
 

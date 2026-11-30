@@ -260,8 +260,9 @@ public sealed class TrayService : IDisposable
 
             AppendMenu(hMenu, MF_SEPARATOR, UIntPtr.Zero, null);
 
-            AddCommand(hMenu, "Settings...", () => _window.ShowSettingsWindow(0));
-            AddCommand(hMenu, "About & License", () => _window.ShowSettingsWindow(4));
+            AddCommand(hMenu, "Settings...", () => _window.ShowSettingsWindow(SettingsViewModel.CategoryGeneral));
+            AddCommand(hMenu, "Sound Effects...", () => _window.ShowSettingsWindow(SettingsViewModel.CategorySounds));
+            AddCommand(hMenu, "About & License", () => _window.ShowSettingsWindow(SettingsViewModel.CategoryAbout));
             AddCommand(hMenu, "Open Config & Logs", OpenAppDataFolder);
             AddCommand(hMenu, "Reload Config", () => _vm.ReloadConfigCommand.Execute(null));
 

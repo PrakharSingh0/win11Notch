@@ -245,6 +245,7 @@ public sealed partial class CalendarService : ObservableObject
     public ObservableCollection<CalendarItem>    SelectedDayItems { get; } = new();
 
     public event Action<CalendarItem>? ReminderDue;
+    public event Action<CalendarItem>? EventStarted;
     public event Action?               CalendarChanged;
 
     public CalendarService(bool use24HourFormat = false)
@@ -378,7 +379,7 @@ public sealed partial class CalendarService : ObservableObject
             Location        = isReminder ? string.Empty : location.Trim(),
             RepeatRule      = isReminder ? repeatRule : CalendarRepeatRule.Once,
             IsHighPriority  = isReminder && isHighPriority,
-            PlayChime       = !isReminder || playChime,
+            PlayChime       = playChime,
             Use24HourFormat = _use24HourFormat
         };
 
@@ -414,7 +415,7 @@ public sealed partial class CalendarService : ObservableObject
         item.Location        = isReminder ? string.Empty : location.Trim();
         item.RepeatRule      = isReminder ? repeatRule : CalendarRepeatRule.Once;
         item.IsHighPriority  = isReminder && isHighPriority;
-        item.PlayChime       = !isReminder || playChime;
+        item.PlayChime       = playChime;
 
         if (timeChanged)
         {
@@ -491,23 +492,43 @@ public sealed partial class CalendarService : ObservableObject
         }
     }
 
-    public IReadOnlyList<CalendarItem> CheckDueReminders(DateTime now)
+    public IReadOnlyList<CalendarItem> CheckDueReminders(DateTime now, bool triggerEventsStartedWithinWindow = true)
     {
         var newlyTriggered = new List<CalendarItem>();
         foreach (var item in _allItems)
         {
-            if (!item.IsReminder || item.IsCompleted || item.IsAllDay || item.IsAlertDismissed || item.Alerted)
+            if (item.IsCompleted || item.IsAllDay || item.Alerted)
                 continue;
 
-            var dueAt = item.GetEffectiveDueDateTime();
-            if (!dueAt.HasValue) continue;
-
-            // Fire if due timestamp falls within today (including slightly missed frames / sleep recovery today)
-            if (dueAt.Value <= now && dueAt.Value.Date == now.Date)
+            if (item.IsReminder)
             {
-                item.Alerted = true;
-                newlyTriggered.Add(item);
-                ReminderDue?.Invoke(item);
+                if (item.IsAlertDismissed) continue;
+
+                var dueAt = item.GetEffectiveDueDateTime();
+                if (!dueAt.HasValue) continue;
+
+                // Fire if due timestamp falls within today (including slightly missed frames / sleep recovery today)
+                if (dueAt.Value <= now && dueAt.Value.Date == now.Date)
+                {
+                    item.Alerted = true;
+                    newlyTriggered.Add(item);
+                    ReminderDue?.Invoke(item);
+                }
+            }
+            else if (item.TryGetTimeOfDay(out var tod))
+            {
+                var start = item.Date.Date + tod;
+                var end = start.AddMinutes(Math.Max(15, item.DurationMinutes));
+                if (now >= start && now < end)
+                {
+                    item.Alerted = true;
+                    newlyTriggered.Add(item);
+                    // Only pop start toast if we're within 3 minutes of start (avoid old event pop on cold startup)
+                    if (triggerEventsStartedWithinWindow && (now - start) <= TimeSpan.FromMinutes(3))
+                    {
+                        EventStarted?.Invoke(item);
+                    }
+                }
             }
         }
 
@@ -535,21 +556,23 @@ public sealed partial class CalendarService : ObservableObject
     }
 
     /// <summary>
-    /// Computes the next exact future trigger timestamp across all pending reminders so the
-    /// ViewModel can arm one zero-polling single-shot DispatcherTimer.
+    /// Computes the next exact future trigger timestamp across all pending reminders and timed events
+    /// so the ViewModel can arm one zero-polling single-shot DispatcherTimer.
     /// </summary>
     public DateTime? GetNextScheduledTrigger(DateTime now)
     {
         DateTime? earliest = null;
         foreach (var item in _allItems)
         {
-            if (!item.IsReminder || item.IsCompleted || item.IsAllDay || item.IsAlertDismissed)
+            if (item.IsCompleted || item.IsAllDay)
+                continue;
+            if (item.IsReminder && item.IsAlertDismissed)
                 continue;
 
             var dueAt = item.GetEffectiveDueDateTime();
             if (!dueAt.HasValue) continue;
 
-            // Skip past reminders from previous days unless explicitly snoozed into the future
+            // Skip past entries unless explicitly snoozed into the future
             if (dueAt.Value <= now) continue;
 
             if (!earliest.HasValue || dueAt.Value < earliest.Value)

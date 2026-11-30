@@ -9,16 +9,118 @@ using Win11Notch.Services;
 
 namespace Win11Notch.ViewModels;
 
+public sealed partial class NotificationSoundRuleItem : ObservableObject
+{
+    private readonly Action<NotificationSoundType, string> _onChanged;
+    private readonly Action<string, NotificationSoundType> _onPreview;
+    private bool _suppressCallback;
+
+    public NotificationSoundType Type        { get; }
+    public string                Title       { get; }
+    public string                Description { get; }
+    public string                IconGlyph   { get; }
+    public string                AccentHex   { get; }
+
+    public ObservableCollection<SoundPresetOption> Options { get; } = new();
+
+    [ObservableProperty]
+    private string _selectedPresetId = string.Empty;
+
+    public NotificationSoundRuleItem(
+        NotificationTypeDescriptor desc,
+        string initialValue,
+        Action<NotificationSoundType, string> onChanged,
+        Action<string, NotificationSoundType> onPreview)
+    {
+        Type        = desc.Type;
+        Title       = desc.DisplayName;
+        Description = desc.Description;
+        IconGlyph   = desc.IconGlyph;
+        AccentHex   = desc.AccentHex;
+        _onChanged  = onChanged;
+        _onPreview  = onPreview;
+
+        foreach (var opt in NotificationSoundService.BuiltInPresets)
+        {
+            Options.Add(opt);
+        }
+
+        SetSelectedSilently(initialValue);
+    }
+
+    public void SetSelectedSilently(string value)
+    {
+        _suppressCallback = true;
+        try
+        {
+            EnsureCustomOptionIfNeeded(value);
+            SelectedPresetId = value;
+        }
+        finally
+        {
+            _suppressCallback = false;
+        }
+    }
+
+    private void EnsureCustomOptionIfNeeded(string value)
+    {
+        for (int i = Options.Count - 1; i >= NotificationSoundService.BuiltInPresets.Count; i--)
+        {
+            Options.RemoveAt(i);
+        }
+
+        if (NotificationSoundService.IsCustomFile(value))
+        {
+            string name = Path.GetFileName(value);
+            Options.Add(new SoundPresetOption(value, $"Custom: {name}", value));
+        }
+    }
+
+    partial void OnSelectedPresetIdChanged(string value)
+    {
+        if (_suppressCallback || string.IsNullOrWhiteSpace(value)) return;
+        _onChanged(Type, value);
+    }
+
+    [RelayCommand]
+    private void Preview() => _onPreview(SelectedPresetId, Type);
+
+    [RelayCommand]
+    private void BrowseCustomFile()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = $"Select Notification Sound — {Title}",
+            Filter = "Audio Files (*.wav;*.mp3;*.wma;*.m4a;*.aac)|*.wav;*.mp3;*.wma;*.m4a;*.aac|WAV Audio (*.wav)|*.wav|All Files (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.FileName))
+        {
+            EnsureCustomOptionIfNeeded(dlg.FileName);
+            SelectedPresetId = dlg.FileName;
+            _onPreview(dlg.FileName, Type);
+        }
+    }
+}
+
 /// <summary>
 /// ViewModel for the Fluent Settings dialog.
 /// Supports real-time live synchronization with the overlay window.
 /// </summary>
 public sealed partial class SettingsViewModel : ObservableObject
 {
-    private readonly SettingsService _settingsService;
-    private readonly StartupService  _startupService;
-    private readonly MonitorService  _monitorService;
-    private bool                      _isLoading;
+    public const int CategoryGeneral    = 0;
+    public const int CategoryAppearance = 1;
+    public const int CategoryTimers     = 2;
+    public const int CategorySounds     = 3;
+    public const int CategorySystem     = 4;
+    public const int CategoryAbout      = 5;
+
+    private readonly SettingsService           _settingsService;
+    private readonly StartupService            _startupService;
+    private readonly MonitorService            _monitorService;
+    private readonly NotificationSoundService? _soundService;
+    private bool                               _isLoading;
 
     [ObservableProperty] private int    _selectedCategoryIndex        = 0;
 
@@ -61,6 +163,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool   _use24HourClock               = false;
     [ObservableProperty] private bool   _reminderSoundChimesEnabled   = true;
     [ObservableProperty] private int    _defaultReminderSnoozeMinutes = 10;
+    [ObservableProperty] private bool   _notificationSoundsEnabled    = true;
+    [ObservableProperty] private int    _notificationVolumePercent    = 75;
+
+    public ObservableCollection<NotificationSoundRuleItem> NotificationSoundRules { get; } = new();
 
     public string AppVersionText    { get; }
     public string AuthorName        => "Prakhar Singh";
@@ -73,11 +179,16 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public event Action? SettingsChanged;
 
-    public SettingsViewModel(SettingsService settingsService, StartupService startupService, MonitorService? monitorService = null)
+    public SettingsViewModel(
+        SettingsService settingsService,
+        StartupService startupService,
+        MonitorService? monitorService = null,
+        NotificationSoundService? soundService = null)
     {
         _settingsService = settingsService;
         _startupService  = startupService;
         _monitorService  = monitorService ?? new MonitorService();
+        _soundService    = soundService;
 
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
         AppVersionText = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v1.0.0";
@@ -124,7 +235,11 @@ public sealed partial class SettingsViewModel : ObservableObject
             Use24HourClock               = s.Use24HourClock;
             ReminderSoundChimesEnabled   = s.ReminderSoundChimesEnabled;
             DefaultReminderSnoozeMinutes = Math.Clamp(s.DefaultReminderSnoozeMinutes, 5, 60);
+            NotificationSoundsEnabled    = s.NotificationSoundsEnabled;
+            NotificationVolumePercent    = Math.Clamp(s.NotificationVolumePercent, 0, 100);
             LaunchAtStartup              = _startupService.IsStartupEnabled();
+
+            SyncNotificationSoundRulesFromSettings();
 
             Monitors.Clear();
             foreach (var m in _monitorService.GetMonitors())
@@ -174,6 +289,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     partial void OnUse24HourClockChanged(bool value)                 => ApplyAndSave();
     partial void OnReminderSoundChimesEnabledChanged(bool value)     => ApplyAndSave();
     partial void OnDefaultReminderSnoozeMinutesChanged(int value)    => ApplyAndSave();
+    partial void OnNotificationSoundsEnabledChanged(bool value)      => ApplyAndSave();
+    partial void OnNotificationVolumePercentChanged(int value)       => ApplyAndSave();
 
     [RelayCommand] private void SelectHandleColor(string hex) => HandleColor = hex;
 
@@ -216,9 +333,86 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.Use24HourClock               = Use24HourClock;
         s.ReminderSoundChimesEnabled   = ReminderSoundChimesEnabled;
         s.DefaultReminderSnoozeMinutes = DefaultReminderSnoozeMinutes;
+        s.NotificationSoundsEnabled    = NotificationSoundsEnabled;
+        s.NotificationVolumePercent    = Math.Clamp(NotificationVolumePercent, 0, 100);
 
         _ = _settingsService.SaveAsync();
         SettingsChanged?.Invoke();
+    }
+
+    private void SyncNotificationSoundRulesFromSettings()
+    {
+        _soundService?.EnsureDefaultMapEntries();
+
+        if (NotificationSoundRules.Count == 0)
+        {
+            foreach (var desc in NotificationSoundService.NotificationTypes)
+            {
+                string val = GetSoundValueFromSettings(desc);
+                NotificationSoundRules.Add(new NotificationSoundRuleItem(
+                    desc,
+                    val,
+                    OnRuleSoundSelected,
+                    OnRuleSoundPreview));
+            }
+            return;
+        }
+
+        foreach (var rule in NotificationSoundRules)
+        {
+            var desc = NotificationSoundService.NotificationTypes.First(d => d.Type == rule.Type);
+            rule.SetSelectedSilently(GetSoundValueFromSettings(desc));
+        }
+    }
+
+    private string GetSoundValueFromSettings(NotificationTypeDescriptor desc)
+    {
+        if (_soundService != null) return _soundService.GetAssignedSound(desc.Type);
+        if (_settingsService.Current.NotificationSoundMap != null &&
+            _settingsService.Current.NotificationSoundMap.TryGetValue(desc.Key, out var val) &&
+            !string.IsNullOrWhiteSpace(val))
+        {
+            return val;
+        }
+        return desc.DefaultPresetId;
+    }
+
+    private void OnRuleSoundSelected(NotificationSoundType type, string presetOrPath)
+    {
+        if (_soundService != null)
+        {
+            _soundService.SetAssignedSound(type, presetOrPath, save: true);
+        }
+        else
+        {
+            _settingsService.Current.NotificationSoundMap[type.ToString()] = presetOrPath;
+            _ = _settingsService.SaveAsync();
+        }
+    }
+
+    private void OnRuleSoundPreview(string presetOrPath, NotificationSoundType type) =>
+        _soundService?.Preview(presetOrPath, type);
+
+    [RelayCommand]
+    private void PreviewMasterSound() => _soundService?.PlayTypePreview(NotificationSoundType.CalendarReminder);
+
+    [RelayCommand]
+    private void ResetSoundDefaults()
+    {
+        _isLoading = true;
+        try
+        {
+            NotificationSoundsEnabled = true;
+            NotificationVolumePercent = 75;
+            _settingsService.Current.NotificationSoundMap.Clear();
+            SyncNotificationSoundRulesFromSettings();
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+        ApplyAndSave();
+        _soundService?.Play(NotificationSoundType.QuickAction, bypassCategoryGate: true);
     }
 
     [RelayCommand]
@@ -264,6 +458,11 @@ public sealed partial class SettingsViewModel : ObservableObject
             Use24HourClock               = false;
             ReminderSoundChimesEnabled   = true;
             DefaultReminderSnoozeMinutes = 10;
+            NotificationSoundsEnabled    = true;
+            NotificationVolumePercent    = 75;
+            _settingsService.Current.StopwatchGoalMinutes = 0;
+            _settingsService.Current.NotificationSoundMap.Clear();
+            SyncNotificationSoundRulesFromSettings();
             LaunchAtStartup              = false;
             _startupService.SetStartupEnabled(false);
         }

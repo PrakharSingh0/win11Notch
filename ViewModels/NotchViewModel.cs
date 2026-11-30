@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
-using System.Media;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
@@ -44,6 +43,7 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
     private readonly HomeLayoutService _homeLayoutService;
     private readonly BrightnessService _brightnessService;
     private readonly ColorPickerService _colorPickerService;
+    private readonly NotificationSoundService _soundService;
 
     [DllImport("user32.dll")]
     private static extern bool LockWorkStation();
@@ -565,7 +565,8 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
         QuickShareService quickShareService,
         HomeLayoutService homeLayoutService,
         BrightnessService brightnessService,
-        ColorPickerService colorPickerService)
+        ColorPickerService colorPickerService,
+        NotificationSoundService soundService)
     {
         _stateMachine = stateMachine;
         _mediaService = mediaService;
@@ -583,13 +584,16 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
         _homeLayoutService = homeLayoutService;
         _brightnessService = brightnessService;
         _colorPickerService = colorPickerService;
+        _soundService = soundService;
 
         _scratchpadText = _scratchpadService.Load();
         _calendarService.ApplyClockFormat(_settingsService.Current.Use24HourClock);
         _quickShareService.SetClockFormat(_settingsService.Current.Use24HourClock);
         _powerAwakeService.AwakeStateChanged += awake => IsStayAwakeEnabled = awake;
         _timerService.PropertyChanged += OnTimerServicePropertyChanged;
+        _timerService.NotificationTriggered += OnTimerNotificationTriggered;
         _calendarService.ReminderDue += OnCalendarReminderDue;
+        _calendarService.EventStarted += OnCalendarEventStarted;
         _calendarService.CalendarChanged += () =>
         {
             UpdateUpcomingReminder();
@@ -636,7 +640,7 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
         SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
         Application.Current?.Dispatcher.InvokeAsync(() =>
         {
-            SyncActiveReminderAlerts(playChimeForNewTriggers: true);
+            SyncActiveReminderAlerts(playChimeForNewTriggers: true, triggerEventsWithinWindow: false);
             ScheduleNextReminderCheck();
         }, DispatcherPriority.Background);
         _quickShareService.Queue.CollectionChanged += (_, _) => RefreshQuickShareState();
@@ -1209,6 +1213,7 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
             _stateMachine.Collapse();
             if (outcome == ShareLaunchOutcome.QuickShareCom)
             {
+                _soundService.Play(NotificationSoundType.QuickAction);
                 ShowActionToast("\uE72D", "Quick Share", "Sending queued items...", 2200, "#FF5E36");
             }
         }
@@ -1234,6 +1239,7 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
             _stateMachine.Collapse();
             if (outcome == ShareLaunchOutcome.QuickShareCom)
             {
+                _soundService.Play(NotificationSoundType.QuickAction);
                 string detail = paths.Count == 1 ? System.IO.Path.GetFileName(paths[0]) : $"{paths.Count} items";
                 ShowActionToast("\uE72D", "Quick Share", detail, 2200, "#FF5E36");
             }
@@ -1252,6 +1258,7 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
             _stateMachine.Collapse();
             if (outcome == ShareLaunchOutcome.QuickShareCom)
             {
+                _soundService.Play(NotificationSoundType.QuickAction);
                 ShowActionToast("\uE72D", "Quick Share", $"Sharing {paths.Count} Dock item(s)", 2200, "#FF5E36");
             }
         }
@@ -1273,6 +1280,7 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
             _stateMachine.Collapse();
             if (outcome == ShareLaunchOutcome.QuickShareCom)
             {
+                _soundService.Play(NotificationSoundType.QuickAction);
                 ShowActionToast("\uE72D", "Quick Share", entry.Title, 2200, "#FF5E36");
             }
         }
@@ -1712,21 +1720,52 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
 
     private void OnCalendarReminderDue(CalendarItem item)
     {
-        if (_suppressChimeOnSync) return;
-        if (_settingsService.Current.ReminderSoundChimesEnabled && item.PlayChime)
+        if (_suppressChimeOnSync || !item.PlayChime) return;
+        _soundService.Play(NotificationSoundType.CalendarReminder);
+    }
+
+    private void OnCalendarEventStarted(CalendarItem item)
+    {
+        if (!_suppressChimeOnSync && item.PlayChime)
         {
-            try { SystemSounds.Asterisk.Play(); } catch { }
+            _soundService.Play(NotificationSoundType.CalendarEvent);
+        }
+
+        string detail = string.IsNullOrWhiteSpace(item.Location)
+            ? $"Starting now • {item.CompactTimeText}"
+            : $"{item.CompactTimeText} • {item.Location}";
+        ShowActionToast("\uE787", item.Title, detail, 4200, item.AccentHex);
+    }
+
+    private void OnTimerNotificationTriggered(TimerNotificationEventArgs ev)
+    {
+        var soundType = ev.Kind switch
+        {
+            TimerNotificationKind.FocusBreakStarted      => NotificationSoundType.FocusBreak,
+            TimerNotificationKind.FocusWorkRestarted     => NotificationSoundType.FocusRestart,
+            TimerNotificationKind.CountdownCompleted     => NotificationSoundType.CountdownComplete,
+            TimerNotificationKind.StopwatchTargetReached => NotificationSoundType.StopwatchTarget,
+            TimerNotificationKind.HydrationCupLogged     => NotificationSoundType.HydrationMilestone,
+            TimerNotificationKind.HydrationGoalReached   => NotificationSoundType.HydrationMilestone,
+            _                                            => NotificationSoundType.CountdownComplete
+        };
+
+        _soundService.Play(soundType);
+
+        if (ev.ShowBanner)
+        {
+            ShowActionToast(ev.IconGlyph, ev.Title, ev.Detail, 3400, ev.AccentHex);
         }
     }
 
-    private void SyncActiveReminderAlerts(bool playChimeForNewTriggers)
+    private void SyncActiveReminderAlerts(bool playChimeForNewTriggers, bool triggerEventsWithinWindow = true)
     {
         var now = DateTime.Now;
         bool prevSuppress = _suppressChimeOnSync;
         _suppressChimeOnSync = !playChimeForNewTriggers;
         try
         {
-            _calendarService.CheckDueReminders(now);
+            _calendarService.CheckDueReminders(now, triggerEventsWithinWindow);
         }
         finally
         {
@@ -1788,7 +1827,11 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void CaptureScreen()
     {
-        _screenCaptureService.CaptureScreenToShelf();
+        string path = _screenCaptureService.CaptureScreenToShelf();
+        if (!string.IsNullOrEmpty(path))
+        {
+            _soundService.Play(NotificationSoundType.QuickAction);
+        }
         SelectedTabIndex = TabShelf; // Open Shelf tab (Dock & Clipboard)
     }
 
@@ -1935,6 +1978,11 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
         else if (e.PropertyName == nameof(TimerService.WaterCupsTarget) && s.DailyWaterTargetCups != _timerService.WaterCupsTarget)
         {
             s.DailyWaterTargetCups = _timerService.WaterCupsTarget;
+            changed = true;
+        }
+        else if (e.PropertyName == nameof(TimerService.StopwatchGoalMinutes) && s.StopwatchGoalMinutes != _timerService.StopwatchGoalMinutes)
+        {
+            s.StopwatchGoalMinutes = _timerService.StopwatchGoalMinutes;
             changed = true;
         }
 
@@ -2222,6 +2270,7 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
 
         if (!string.IsNullOrEmpty(hex))
         {
+            _soundService.Play(NotificationSoundType.QuickAction);
             ShowActionToast("\uEF3C", "Copied Color", hex, 2200, "#FF5E36");
         }
     }
@@ -2409,6 +2458,9 @@ public sealed partial class NotchViewModel : ObservableObject, IDisposable
 
         SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
         _timerService.PropertyChanged -= OnTimerServicePropertyChanged;
+        _timerService.NotificationTriggered -= OnTimerNotificationTriggered;
+        _calendarService.EventStarted -= OnCalendarEventStarted;
+        _calendarService.ReminderDue -= OnCalendarReminderDue;
 
         _clockTimer?.Stop();
         _clockTimer = null;

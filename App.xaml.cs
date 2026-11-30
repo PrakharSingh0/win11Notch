@@ -55,6 +55,7 @@ public partial class App : Application
     private IslandNotificationService? _islandNotifications;
     private PowerAwakeService?         _powerAwakeService;
     private BrightnessService?         _brightnessService;
+    private NotificationSoundService?  _soundService;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -142,6 +143,7 @@ public partial class App : Application
             var homeLayoutService = new HomeLayoutService();
             _brightnessService    = new BrightnessService(monitor);
             var colorPickerService = new ColorPickerService();
+            _soundService         = new NotificationSoundService(settings);
 
             _notchVm = new NotchViewModel(
                 stateMachine,
@@ -159,13 +161,14 @@ public partial class App : Application
                 _quickShareService,
                 homeLayoutService,
                 _brightnessService,
-                colorPickerService);
+                colorPickerService,
+                _soundService);
 
-            _islandNotifications = new IslandNotificationService(stateMachine, _mediaService, settings, _notchVm);
+            _islandNotifications = new IslandNotificationService(stateMachine, _mediaService, settings, _notchVm, _soundService);
             _audioHud            = new AudioHudService(stateMachine, _audioService, _notchVm);
 
             var trayVm     = new TrayViewModel(stateMachine, settings);
-            var settingsVm = new SettingsViewModel(settings, startupService, monitor);
+            var settingsVm = new SettingsViewModel(settings, startupService, monitor, _soundService);
 
             Log("Constructing NotchWindow...");
             _notchWindow = new NotchWindow(
@@ -178,7 +181,8 @@ public partial class App : Application
                 shelfService,
                 settingsVm,
                 clipboardService,
-                _quickShareService);
+                _quickShareService,
+                _soundService);
 
             Log("Showing NotchWindow...");
             _notchWindow.Show();
@@ -193,11 +197,11 @@ public partial class App : Application
             {
                 if (action == "settings")
                 {
-                    _notchWindow?.ShowSettingsWindow(0);
+                    _notchWindow?.ShowSettingsWindow(SettingsViewModel.CategoryGeneral);
                 }
                 else if (action == "about")
                 {
-                    _notchWindow?.ShowSettingsWindow(4);
+                    _notchWindow?.ShowSettingsWindow(SettingsViewModel.CategoryAbout);
                 }
                 else
                 {
@@ -260,6 +264,7 @@ public partial class App : Application
         _mediaService?.Dispose();
         _resourceMonitor?.Dispose();
         _powerAwakeService?.Dispose();
+        _soundService?.Dispose();
         base.OnExit(e);
     }
 

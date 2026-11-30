@@ -566,6 +566,12 @@
                             </ListBoxItem>
                             <ListBoxItem>
                                 <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE767;" FontSize="13" Foreground="#FF5E36" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Sounds &amp; Alerts" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </ListBoxItem>
+                            <ListBoxItem>
+                                <StackPanel Orientation="Horizontal">
                                     <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE713;" FontSize="13" Foreground="#FF5E36" Margin="0,0,10,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="System &amp; Keys" VerticalAlignment="Center"/>
                                 </StackPanel>
@@ -814,7 +820,7 @@
                                             <Slider Value="{Binding DailyWaterTargetCups}" Minimum="4" Maximum="16" SmallChange="1" LargeChange="2" Margin="14,0" VerticalAlignment="Center"/>
                                         </DockPanel>
 
-                                        <CheckBox Content="Play chime alert when focus intervals complete"
+                                        <CheckBox Content="Play sound chimes for timers (Focus, Countdown, Stopwatch)"
                                                   IsChecked="{Binding TimerSoundChimesEnabled}" Margin="0,0,0,10"/>
 
                                         <CheckBox Content="Split-pill Dual Activity display (Music + Timer concurrently)"
@@ -825,12 +831,12 @@
                                 <Border Style="{StaticResource SettingsCard}">
                                     <StackPanel>
                                         <TextBlock Style="{StaticResource HeaderLabel}" Text="Calendar, Clock &amp; Reminders"/>
-                                        <TextBlock Style="{StaticResource SubLabel}" Text="Configure 12-hour AM/PM formatting, reminder chimes, and pill snooze duration."/>
+                                        <TextBlock Style="{StaticResource SubLabel}" Text="Configure 12-hour AM/PM formatting, event/reminder chimes, and pill snooze duration."/>
 
                                         <CheckBox Content="Use 24-hour clock format (off = 12-hour AM/PM across Notch &amp; Calendar)"
                                                   IsChecked="{Binding Use24HourClock}" Margin="0,12,0,10"/>
 
-                                        <CheckBox Content="Play chime alert when a calendar reminder triggers"
+                                        <CheckBox Content="Play sound chimes for scheduled calendar Events &amp; Reminders"
                                                   IsChecked="{Binding ReminderSoundChimesEnabled}" Margin="0,0,0,12"/>
 
                                         <DockPanel>
@@ -844,7 +850,139 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <!-- PAGE 3: SYSTEM & KEYS -->
+                    <!-- PAGE 3: SOUNDS & ALERTS -->
+                    <TabItem>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Margin="0,0,6,0">
+                                <!-- Master Audio Controls -->
+                                <Border Style="{StaticResource SettingsCard}">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <Button Command="{Binding ResetSoundDefaultsCommand}" DockPanel.Dock="Right" Cursor="Hand" FocusVisualStyle="{x:Null}" ToolTip="Restore recommended default sounds">
+                                                <Button.Template>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <Border x:Name="bd" Background="#16FFFFFF" BorderBrush="#26FFFFFF" BorderThickness="1" CornerRadius="7" Padding="8,4">
+                                                            <TextBlock Text="Reset Sounds" Foreground="#D0FFFFFF" FontSize="10.5" FontWeight="SemiBold"/>
+                                                        </Border>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter TargetName="bd" Property="Background" Value="#26FFFFFF"/>
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Button.Template>
+                                            </Button>
+                                            <StackPanel>
+                                                <TextBlock Style="{StaticResource HeaderLabel}" Text="Notification Sound Effects"/>
+                                                <TextBlock Style="{StaticResource SubLabel}" Text="Choose built-in chimes or custom audio files for every Win11Notch alert."/>
+                                            </StackPanel>
+                                        </DockPanel>
+
+                                        <CheckBox Content="Enable notification sound effects across Win11Notch"
+                                                  IsChecked="{Binding NotificationSoundsEnabled}" Margin="0,12,0,10"/>
+
+                                        <DockPanel Margin="0,2,0,0">
+                                            <TextBlock Text="Sound Effects Volume" Foreground="White" FontSize="12" Width="148" VerticalAlignment="Center"/>
+                                            <Button Command="{Binding PreviewMasterSoundCommand}" DockPanel.Dock="Right" Cursor="Hand" FocusVisualStyle="{x:Null}" Margin="8,0,0,0" ToolTip="Preview sound at current volume">
+                                                <Button.Template>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <Border x:Name="bd" Background="#24FF5E36" BorderBrush="#60FF5E36" BorderThickness="1" CornerRadius="7" Padding="8,4">
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE768;" FontSize="9" Foreground="#FF8A65" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                                                                <TextBlock Text="Test" Foreground="White" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                            </StackPanel>
+                                                        </Border>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter TargetName="bd" Property="Background" Value="#3EFF5E36"/>
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Button.Template>
+                                            </Button>
+                                            <TextBlock Text="{Binding NotificationVolumePercent, StringFormat='{}{0}%'}" Foreground="#FF5E36" FontWeight="Bold" FontSize="12" Width="44" TextAlignment="Right" DockPanel.Dock="Right" VerticalAlignment="Center"/>
+                                            <Slider Value="{Binding NotificationVolumePercent}" Minimum="0" Maximum="100" SmallChange="5" LargeChange="10" Margin="12,0" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Per-Notification Sound Matrix -->
+                                <Border Style="{StaticResource SettingsCard}" Margin="0">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource HeaderLabel}" Text="Sound per Notification Type"/>
+                                        <TextBlock Style="{StaticResource SubLabel}" Text="Customize or preview sound chimes for Events, Reminders, Focus, Timers &amp; System alerts." Margin="0,2,0,12"/>
+
+                                        <ItemsControl ItemsSource="{Binding NotificationSoundRules}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Background="#0DFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1" CornerRadius="10" Padding="9,7" Margin="0,0,0,6">
+                                                        <DockPanel LastChildFill="True">
+                                                            <!-- Right: Preset Dropdown + Browse File + Test Play -->
+                                                            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0">
+                                                                <ComboBox ItemsSource="{Binding Options}"
+                                                                          SelectedValue="{Binding SelectedPresetId, Mode=TwoWay}"
+                                                                          SelectedValuePath="Id"
+                                                                          DisplayMemberPath="DisplayName"
+                                                                          Width="148"
+                                                                          MinHeight="28"
+                                                                          MaxDropDownHeight="230"
+                                                                          FontSize="11"
+                                                                          Padding="8,0,24,0"
+                                                                          ToolTip="{Binding SelectedPresetId}"/>
+
+                                                                <Button Command="{Binding BrowseCustomFileCommand}" Cursor="Hand" FocusVisualStyle="{x:Null}" Margin="5,0,0,0" ToolTip="Choose custom .wav / .mp3 sound file">
+                                                                    <Button.Template>
+                                                                        <ControlTemplate TargetType="Button">
+                                                                            <Border x:Name="bd" Width="26" Height="26" CornerRadius="7" Background="#16FFFFFF" BorderBrush="#26FFFFFF" BorderThickness="1">
+                                                                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE8E5;" FontSize="11" Foreground="#D0FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                            </Border>
+                                                                            <ControlTemplate.Triggers>
+                                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                                    <Setter TargetName="bd" Property="Background" Value="#28FFFFFF"/>
+                                                                                </Trigger>
+                                                                            </ControlTemplate.Triggers>
+                                                                        </ControlTemplate>
+                                                                    </Button.Template>
+                                                                </Button>
+
+                                                                <Button Command="{Binding PreviewCommand}" Cursor="Hand" FocusVisualStyle="{x:Null}" Margin="4,0,0,0" ToolTip="Play preview">
+                                                                    <Button.Template>
+                                                                        <ControlTemplate TargetType="Button">
+                                                                            <Border x:Name="bd" Width="26" Height="26" CornerRadius="7" Background="#20FF5E36" BorderBrush="#50FF5E36" BorderThickness="1">
+                                                                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE768;" FontSize="9.5" Foreground="#FF8A65" Margin="1,0,0,0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                            </Border>
+                                                                            <ControlTemplate.Triggers>
+                                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                                    <Setter TargetName="bd" Property="Background" Value="#3AFF5E36"/>
+                                                                                </Trigger>
+                                                                            </ControlTemplate.Triggers>
+                                                                        </ControlTemplate>
+                                                                    </Button.Template>
+                                                                </Button>
+                                                            </StackPanel>
+
+                                                            <!-- Left: Icon Badge + Title & Description -->
+                                                            <DockPanel VerticalAlignment="Center" LastChildFill="True">
+                                                                <Border Width="26" Height="26" CornerRadius="8" Background="#16FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,9,0">
+                                                                    <TextBlock FontFamily="Segoe Fluent Icons" Text="{Binding IconGlyph}" Foreground="{Binding AccentHex}" FontSize="11.5" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                </Border>
+                                                                <StackPanel VerticalAlignment="Center">
+                                                                    <TextBlock Text="{Binding Title}" Foreground="White" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                                    <TextBlock Text="{Binding Description}" Foreground="#7E848E" FontSize="9.5" TextTrimming="CharacterEllipsis"/>
+                                                                </StackPanel>
+                                                            </DockPanel>
+                                                        </DockPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <!-- PAGE 4: SYSTEM & KEYS -->
                     <TabItem>
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Margin="0,0,6,0">
@@ -881,7 +1019,7 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <!-- PAGE 4: ABOUT & LICENSE -->
+                    <!-- PAGE 5: ABOUT & LICENSE -->
                     <TabItem>
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Margin="0,0,6,0">

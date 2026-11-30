@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Media;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -21,6 +20,24 @@ public enum PomodoroPhase
     ShortBreak,
     LongBreak
 }
+
+public enum TimerNotificationKind
+{
+    FocusBreakStarted,
+    FocusWorkRestarted,
+    CountdownCompleted,
+    StopwatchTargetReached,
+    HydrationCupLogged,
+    HydrationGoalReached
+}
+
+public sealed record TimerNotificationEventArgs(
+    TimerNotificationKind Kind,
+    string Title,
+    string Detail,
+    string AccentHex,
+    string IconGlyph,
+    bool ShowBanner);
 
 /// <summary>
 /// Comprehensive productivity timer engine managing Pomodoro cycles, Countdowns,
@@ -180,13 +197,26 @@ public sealed partial class TimerService : ObservableObject
     [NotifyPropertyChangedFor(nameof(IslandTimerText))]
     private bool _isStopwatchRunning;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StopwatchGoalLabel))]
+    [NotifyPropertyChangedFor(nameof(HasStopwatchGoal))]
+    [NotifyPropertyChangedFor(nameof(StopwatchProgress))]
+    [NotifyPropertyChangedFor(nameof(DialProgressFraction))]
+    private int _stopwatchGoalMinutes = 0; // 0 = No Limit
+
+    private bool _stopwatchGoalTriggered;
+
+    public bool HasStopwatchGoal => StopwatchGoalMinutes > 0;
+    public string StopwatchGoalLabel => StopwatchGoalMinutes > 0 ? $"Goal {StopwatchGoalMinutes}m" : "Goal: Off";
+
     public ObservableCollection<string> Laps { get; } = new();
 
     public string StopwatchTimeText =>
         $"{(int)Math.Floor(StopwatchElapsed.TotalMinutes):D2}:{StopwatchElapsed.Seconds:D2}.{StopwatchElapsed.Milliseconds / 10:D2}";
 
-    public double StopwatchProgress =>
-        (StopwatchElapsed.Seconds + StopwatchElapsed.Milliseconds / 1000.0) / 60.0;
+    public double StopwatchProgress => StopwatchGoalMinutes > 0
+        ? Math.Clamp(StopwatchElapsed.TotalMinutes / StopwatchGoalMinutes, 0.0, 1.0)
+        : (StopwatchElapsed.Seconds + StopwatchElapsed.Milliseconds / 1000.0) / 60.0;
 
     // ── Water Mode State ─────────────────────────────────────────────────────
     [ObservableProperty]
@@ -254,6 +284,7 @@ public sealed partial class TimerService : ObservableObject
     }
 
     public event Action? TimerActivityChanged;
+    public event Action<TimerNotificationEventArgs>? NotificationTriggered;
     private DateTime _lastTickUtc = DateTime.UtcNow;
 
     public TimerService()
@@ -320,7 +351,13 @@ public sealed partial class TimerService : ObservableObject
             {
                 CountdownRemaining = TimeSpan.Zero;
                 IsCountdownRunning = false;
-                PlayChime();
+                NotificationTriggered?.Invoke(new TimerNotificationEventArgs(
+                    TimerNotificationKind.CountdownCompleted,
+                    "Countdown Complete",
+                    $"{CountdownMinutes}m timer finished",
+                    "#00E5FF",
+                    "\uE823",
+                    ShowBanner: true));
             }
             changed = true;
         }
@@ -329,6 +366,20 @@ public sealed partial class TimerService : ObservableObject
         if (IsStopwatchRunning)
         {
             StopwatchElapsed += delta;
+            if (StopwatchGoalMinutes > 0 && !_stopwatchGoalTriggered &&
+                StopwatchElapsed >= TimeSpan.FromMinutes(StopwatchGoalMinutes))
+            {
+                _stopwatchGoalTriggered = true;
+                StopwatchElapsed = TimeSpan.FromMinutes(StopwatchGoalMinutes);
+                IsStopwatchRunning = false;
+                NotificationTriggered?.Invoke(new TimerNotificationEventArgs(
+                    TimerNotificationKind.StopwatchTargetReached,
+                    "Stopwatch Time's Up",
+                    $"{StopwatchGoalMinutes}m sprint limit reached",
+                    "#FFD600",
+                    "\uE917",
+                    ShowBanner: true));
+            }
             changed = true;
         }
 
@@ -345,10 +396,11 @@ public sealed partial class TimerService : ObservableObject
         int prevFocus = FocusMinutes;
         int prevBreak = ShortBreakMinutes;
 
-        FocusMinutes        = settings.DefaultFocusMinutes;
-        ShortBreakMinutes   = settings.DefaultBreakMinutes;
-        WaterCupsTarget     = settings.DailyWaterTargetCups;
-        SoundChimesEnabled  = settings.TimerSoundChimesEnabled;
+        FocusMinutes         = settings.DefaultFocusMinutes;
+        ShortBreakMinutes    = settings.DefaultBreakMinutes;
+        WaterCupsTarget      = settings.DailyWaterTargetCups;
+        SoundChimesEnabled   = settings.TimerSoundChimesEnabled;
+        StopwatchGoalMinutes = Math.Clamp(settings.StopwatchGoalMinutes, 0, 180);
 
         if (PomodoroPhase == PomodoroPhase.Focus && !IsPomodoroRunning &&
             PomodoroRemaining == TimeSpan.FromMinutes(prevFocus))
@@ -390,31 +442,33 @@ public sealed partial class TimerService : ObservableObject
         }
     }
 
-    private void PlayChime()
+    private void HandlePomodoroPhaseComplete(bool naturalCompletion = true)
     {
-        if (!SoundChimesEnabled) return;
-        try { SystemSounds.Asterisk.Play(); } catch { }
-    }
-
-    private void HandlePomodoroPhaseComplete()
-    {
-        PlayChime();
-
         if (PomodoroPhase == PomodoroPhase.Focus)
         {
             CompletedTodayCount++;
-            if (CurrentCycle >= TargetCycles)
+            bool isLong = CurrentCycle >= TargetCycles;
+            int breakMins = isLong ? LongBreakMinutes : ShortBreakMinutes;
+            PomodoroPhase = isLong ? PomodoroPhase.LongBreak : PomodoroPhase.ShortBreak;
+            PomodoroRemaining = TimeSpan.FromMinutes(breakMins);
+            IsPomodoroRunning = AutoStartNext;
+
+            if (naturalCompletion)
             {
-                PomodoroPhase = PomodoroPhase.LongBreak;
-                PomodoroRemaining = TimeSpan.FromMinutes(LongBreakMinutes);
-            }
-            else
-            {
-                PomodoroPhase = PomodoroPhase.ShortBreak;
-                PomodoroRemaining = TimeSpan.FromMinutes(ShortBreakMinutes);
+                string title = isLong ? "Long Break Time" : "Focus → Break";
+                string detail = AutoStartNext
+                    ? $"{breakMins}m {(isLong ? "long " : string.Empty)}break started"
+                    : $"{breakMins}m break ready";
+                NotificationTriggered?.Invoke(new TimerNotificationEventArgs(
+                    TimerNotificationKind.FocusBreakStarted,
+                    title,
+                    detail,
+                    "#69F0AE",
+                    "\uEC32",
+                    ShowBanner: true));
             }
         }
-        else // Short or Long Break complete
+        else // Short or Long Break complete -> restart Focus
         {
             if (PomodoroPhase == PomodoroPhase.LongBreak)
             {
@@ -426,9 +480,22 @@ public sealed partial class TimerService : ObservableObject
             }
             PomodoroPhase = PomodoroPhase.Focus;
             PomodoroRemaining = TimeSpan.FromMinutes(FocusMinutes);
+            IsPomodoroRunning = AutoStartNext;
+
+            if (naturalCompletion)
+            {
+                string title = AutoStartNext ? "Focus Restarted" : "Break Complete";
+                string detail = $"Cycle {CurrentCycle} of {TargetCycles} • {FocusMinutes}m";
+                NotificationTriggered?.Invoke(new TimerNotificationEventArgs(
+                    TimerNotificationKind.FocusWorkRestarted,
+                    title,
+                    detail,
+                    "#FF5E36",
+                    "\uE768",
+                    ShowBanner: true));
+            }
         }
 
-        IsPomodoroRunning = AutoStartNext;
         OnPropertyChanged(nameof(PomodoroStatusText));
         OnPropertyChanged(nameof(PomodoroNextPhaseText));
         OnPropertyChanged(nameof(DialPhaseLabel));
@@ -471,7 +538,7 @@ public sealed partial class TimerService : ObservableObject
     [RelayCommand]
     public void SkipPomodoro()
     {
-        HandlePomodoroPhaseComplete();
+        HandlePomodoroPhaseComplete(naturalCompletion: false);
         EnsureTickerRunning();
         TimerActivityChanged?.Invoke();
     }
@@ -556,6 +623,12 @@ public sealed partial class TimerService : ObservableObject
     [RelayCommand]
     public void ToggleStopwatch()
     {
+        if (!IsStopwatchRunning && StopwatchGoalMinutes > 0 &&
+            StopwatchElapsed >= TimeSpan.FromMinutes(StopwatchGoalMinutes))
+        {
+            StopwatchElapsed = TimeSpan.Zero;
+            _stopwatchGoalTriggered = false;
+        }
         IsStopwatchRunning = !IsStopwatchRunning;
         EnsureTickerRunning();
         TimerActivityChanged?.Invoke();
@@ -564,11 +637,25 @@ public sealed partial class TimerService : ObservableObject
     [RelayCommand]
     public void ResetStopwatch()
     {
-        IsStopwatchRunning = false;
-        StopwatchElapsed   = TimeSpan.Zero;
+        IsStopwatchRunning      = false;
+        StopwatchElapsed        = TimeSpan.Zero;
+        _stopwatchGoalTriggered = false;
         Laps.Clear();
         EnsureTickerRunning();
         TimerActivityChanged?.Invoke();
+    }
+
+    [RelayCommand]
+    public void CycleStopwatchGoal()
+    {
+        int[] steps = [0, 1, 5, 10, 15, 25, 30, 60];
+        int idx = Array.IndexOf(steps, StopwatchGoalMinutes);
+        int next = steps[(idx + 1) % steps.Length];
+        StopwatchGoalMinutes = next;
+        if (next == 0 || StopwatchElapsed < TimeSpan.FromMinutes(next))
+        {
+            _stopwatchGoalTriggered = false;
+        }
     }
 
     [RelayCommand]
@@ -584,7 +671,31 @@ public sealed partial class TimerService : ObservableObject
     [RelayCommand]
     public void AddWaterCup()
     {
-        WaterCupsCurrent = Math.Clamp(WaterCupsCurrent + 1, 0, 24);
+        int prev = WaterCupsCurrent;
+        WaterCupsCurrent = Math.Clamp(prev + 1, 0, 24);
+        if (WaterCupsCurrent > prev)
+        {
+            if (prev < WaterCupsTarget && WaterCupsCurrent >= WaterCupsTarget)
+            {
+                NotificationTriggered?.Invoke(new TimerNotificationEventArgs(
+                    TimerNotificationKind.HydrationGoalReached,
+                    "Hydration Goal Reached",
+                    $"{WaterCupsCurrent} cups ({WaterCupsCurrent * 250} ml) today",
+                    "#29B6F6",
+                    "\uEB42",
+                    ShowBanner: true));
+            }
+            else
+            {
+                NotificationTriggered?.Invoke(new TimerNotificationEventArgs(
+                    TimerNotificationKind.HydrationCupLogged,
+                    "Hydration Logged",
+                    $"{WaterCupsCurrent} / {WaterCupsTarget} cups",
+                    "#29B6F6",
+                    "\uEB42",
+                    ShowBanner: false));
+            }
+        }
     }
 
     [RelayCommand]

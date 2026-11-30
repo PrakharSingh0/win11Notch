@@ -12,24 +12,27 @@ namespace Win11Notch.Services;
 /// </summary>
 public sealed class IslandNotificationService : IDisposable
 {
-    private readonly NotchStateMachine _stateMachine;
-    private readonly MediaService      _mediaService;
-    private readonly SettingsService   _settings;
-    private readonly NotchViewModel    _notchViewModel;
+    private readonly NotchStateMachine         _stateMachine;
+    private readonly MediaService              _mediaService;
+    private readonly SettingsService           _settings;
+    private readonly NotchViewModel            _notchViewModel;
+    private readonly NotificationSoundService? _soundService;
 
     private DispatcherTimer? _toastTimer;
     private string           _lastTrackTitle = string.Empty;
 
     public IslandNotificationService(
-        NotchStateMachine stateMachine,
-        MediaService      mediaService,
-        SettingsService   settings,
-        NotchViewModel    notchViewModel)
+        NotchStateMachine         stateMachine,
+        MediaService              mediaService,
+        SettingsService           settings,
+        NotchViewModel            notchViewModel,
+        NotificationSoundService? soundService = null)
     {
         _stateMachine   = stateMachine;
         _mediaService   = mediaService;
         _settings       = settings;
         _notchViewModel = notchViewModel;
+        _soundService   = soundService;
 
         _mediaService.MediaChanged += OnMediaChanged;
     }
@@ -43,6 +46,7 @@ public sealed class IslandNotificationService : IDisposable
         if (string.Equals(_mediaService.Title, _lastTrackTitle, StringComparison.OrdinalIgnoreCase)) return;
         _lastTrackTitle = _mediaService.Title;
 
+        _soundService?.Play(NotificationSoundType.MediaTrackChange);
         TriggerToast(3000);
     }
 

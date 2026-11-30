@@ -25,6 +25,7 @@ public partial class NotchWindow : Window
     private readonly SettingsViewModel        _settingsVm;
     private readonly ClipboardService        _clipboardService;
     private readonly QuickShareService       _quickShareService;
+    private readonly NotificationSoundService? _soundService;
 
     private SettingsWindow? _settingsWindow;
     private IntPtr          _hwnd;
@@ -45,7 +46,8 @@ public partial class NotchWindow : Window
         ShelfService             shelfService,
         SettingsViewModel        settingsVm,
         ClipboardService         clipboardService,
-        QuickShareService        quickShareService)
+        QuickShareService        quickShareService,
+        NotificationSoundService? soundService = null)
     {
         _vm                 = vm;
         _sm                 = sm;
@@ -57,6 +59,7 @@ public partial class NotchWindow : Window
         _settingsVm         = settingsVm;
         _clipboardService   = clipboardService;
         _quickShareService  = quickShareService;
+        _soundService       = soundService;
 
         DataContext = vm;
         InitializeComponent();
@@ -355,17 +358,20 @@ public partial class NotchWindow : Window
             {
                 if (ac == 1 && _lastAcStatus == 0)
                 {
-                    ShowPowerToast("\uE945", "Charger Connected", battery <= 100 ? $"{battery}%" : "Charging");
+                    _soundService?.Play(NotificationSoundType.PowerConnected);
+                    ShowPowerToast("\uE945", "Charger Connected", battery <= 100 ? $"{battery}%" : "Charging", 2200, "#69F0AE");
                 }
                 else if (ac == 0 && _lastAcStatus == 1)
                 {
-                    ShowPowerToast("\uEBA0", "On Battery Power", battery <= 100 ? $"{battery}% Remaining" : "Discharging");
+                    _soundService?.Play(NotificationSoundType.PowerBattery);
+                    ShowPowerToast("\uEBA0", "On Battery Power", battery <= 100 ? $"{battery}% Remaining" : "Discharging", 2200, "#FFD54F");
                 }
             }
 
             if (battery <= 20 && _lastBatteryPercent > 20 && ac == 0)
             {
-                ShowPowerToast("\uEBB5", "Battery Low", $"{battery}% Remaining");
+                _soundService?.Play(NotificationSoundType.BatteryLow);
+                ShowPowerToast("\uEBB5", "Battery Low", $"{battery}% Remaining", 2600, "#FF5E36");
             }
 
             _lastAcStatus = ac;
@@ -463,6 +469,7 @@ public partial class NotchWindow : Window
         var now = DateTime.Now;
         var info = GreetingHelper.GetGreeting(now);
         string detail = $"{info.Tagline} • {now:h:mm tt}";
+        _soundService?.Play(NotificationSoundType.Greeting);
         ShowPowerToast(info.IconGlyph, info.DisplayTitle, detail, durationMs, info.AccentHex);
     }
 
@@ -492,7 +499,7 @@ public partial class NotchWindow : Window
             }
 
             _settingsVm.LoadFromSettings();
-            _settingsVm.SelectedCategoryIndex = Math.Clamp(categoryIndex, 0, 4);
+            _settingsVm.SelectedCategoryIndex = Math.Clamp(categoryIndex, 0, SettingsViewModel.CategoryAbout);
             _settingsVm.RefreshDiagnostics();
             if (_settingsWindow.WindowState == WindowState.Minimized)
             {
