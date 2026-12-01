@@ -221,29 +221,131 @@ public sealed class MonitorService
         };
     }
 
+    public const double HoverEdgeGap = 12.0;
+    public const double HubEdgeGap   = 4.0;
+
     public (double Left, double Top) ComputePosition(string dockEdge, double windowWidth, double windowHeight, int monitorIndex = 0)
     {
-        var target = GetTargetMonitor(monitorIndex);
+        var rect = ComputeVisualRect(dockEdge, NotchState.PeekExpanded, windowWidth, windowHeight, monitorIndex, useFloatingOffsets: false);
+        return (rect.Left, rect.Top);
+    }
 
-        if (target != null)
-        {
-            return dockEdge switch
+    public Rect ComputeVisualRect(
+        string dockEdge,
+        NotchState state,
+        double visualWidth,
+        double visualHeight,
+        int monitorIndex = 0,
+        bool useFloatingOffsets = true)
+    {
+        double edgeOffset = !useFloatingOffsets
+            ? 0.0
+            : state switch
             {
-                "Left"  => (target.WorkLeft, target.WorkTop + (target.WorkHeight - windowHeight) / 2.0),
-                "Right" => (target.WorkLeft + target.WorkWidth - windowWidth, target.WorkTop + (target.WorkHeight - windowHeight) / 2.0),
-                _       => (target.WorkLeft + (target.WorkWidth - windowWidth) / 2.0, target.WorkTop)
+                NotchState.CollapsedHover => HoverEdgeGap,
+                NotchState.PeekExpanded   => HubEdgeGap,
+                _                         => 0.0
             };
+
+        var target = GetTargetMonitor(monitorIndex);
+        double workL = target?.WorkLeft   ?? 0.0;
+        double workT = target?.WorkTop    ?? SystemParameters.WorkArea.Top;
+        double workW = target?.WorkWidth  ?? SystemParameters.PrimaryScreenWidth;
+        double workH = target?.WorkHeight ?? SystemParameters.WorkArea.Height;
+
+        double maxW = Math.Max(40.0, workW - 8.0);
+        double maxH = Math.Max(8.0, workH - 8.0);
+        double w = Math.Min(visualWidth, maxW);
+        double h = Math.Min(visualHeight, maxH);
+
+        double left;
+        double top;
+        switch (dockEdge)
+        {
+            case "Left":
+                left = workL + edgeOffset;
+                top  = workT + (workH - h) / 2.0;
+                break;
+            case "Right":
+                left = workL + workW - w - edgeOffset;
+                top  = workT + (workH - h) / 2.0;
+                break;
+            default: // Top
+                left = workL + (workW - w) / 2.0;
+                top  = workT + edgeOffset;
+                break;
         }
 
-        double screenW  = SystemParameters.PrimaryScreenWidth;
-        double workTop  = SystemParameters.WorkArea.Top;
-        double workH    = SystemParameters.WorkArea.Height;
+        // Clamp safely inside monitor work area
+        left = Math.Clamp(left, workL, Math.Max(workL, workL + workW - w));
+        top  = Math.Clamp(top,  workT, Math.Max(workT, workT + workH - h));
+        return new Rect(left, top, w, h);
+    }
+
+    public static Rect ComputeStageRect(Rect startVisual, Rect targetVisual, double overshootPad = 18.0)
+    {
+        var union = Rect.Union(startVisual, targetVisual);
+        union.Inflate(overshootPad, overshootPad);
+        return union;
+    }
+
+    /// <summary>
+    /// Computes one stable monitor-clamped HWND stage rect enclosing Idle, CollapsedHover, and PeekExpanded
+    /// plus interior overshoot headroom so state morphs never resize/move the underlying WS_EX_LAYERED HWND.
+    /// </summary>
+    public Rect ComputeActiveStageRect(string dockEdge, int monitorIndex = 0, double overshootPad = 18.0)
+    {
+        var target = GetTargetMonitor(monitorIndex);
+        double workL = target?.WorkLeft   ?? 0.0;
+        double workT = target?.WorkTop    ?? SystemParameters.WorkArea.Top;
+        double workW = target?.WorkWidth  ?? SystemParameters.PrimaryScreenWidth;
+        double workH = target?.WorkHeight ?? SystemParameters.WorkArea.Height;
+        double workR = workL + workW;
+        double workB = workT + workH;
+
+        var hubRect   = ComputeVisualRect(dockEdge, NotchState.PeekExpanded,   680, 412, monitorIndex);
+        var hoverRect = ComputeVisualRect(dockEdge, NotchState.CollapsedHover, 360,  44, monitorIndex);
+        var idleRect  = ComputeVisualRect(dockEdge, NotchState.Idle,           320,  24, monitorIndex);
+
+        var union = Rect.Union(hubRect, Rect.Union(hoverRect, idleRect));
+
+        double padL = dockEdge == "Left"  ? 0.0 : overshootPad;
+        double padR = dockEdge == "Right" ? 0.0 : overshootPad;
+        double padT = dockEdge == "Top"   ? 0.0 : overshootPad;
+        double padB = overshootPad;
+
+        double l = Math.Max(workL, union.Left   - padL);
+        double t = Math.Max(workT, union.Top    - padT);
+        double r = Math.Min(workR, union.Right  + padR);
+        double b = Math.Min(workB, union.Bottom + padB);
+
+        return new Rect(l, t, Math.Max(1.0, r - l), Math.Max(1.0, b - t));
+    }
+
+    /// <summary>
+    /// Computes the tighter resting HWND bounds when settled in a non-animating state:
+    /// In Idle: exact IdlePill rect (~8px thin, zero wasted screen space).
+    /// In CollapsedHover: expands just to the monitor edge (12px gutter) so bezel mouse hover stays active.
+    /// In PeekExpanded: exact Hub rect + tiny shadow margin (1px).
+    /// </summary>
+    public Rect ComputeSettledHostRect(string dockEdge, NotchState state, Rect visualRect, int monitorIndex = 0)
+    {
+        if (state != NotchState.CollapsedHover)
+        {
+            return visualRect;
+        }
+
+        var target = GetTargetMonitor(monitorIndex);
+        double workL = target?.WorkLeft   ?? 0.0;
+        double workT = target?.WorkTop    ?? SystemParameters.WorkArea.Top;
+        double workW = target?.WorkWidth  ?? SystemParameters.PrimaryScreenWidth;
+        double workR = workL + workW;
 
         return dockEdge switch
         {
-            "Left"  => (0,                             workTop + (workH - windowHeight) / 2.0),
-            "Right" => (screenW - windowWidth,         workTop + (workH - windowHeight) / 2.0),
-            _       => ((screenW - windowWidth) / 2.0, 0)
+            "Left"  => new Rect(workL, visualRect.Top, Math.Max(visualRect.Right - workL, visualRect.Width), visualRect.Height),
+            "Right" => new Rect(visualRect.Left, visualRect.Top, Math.Max(workR - visualRect.Left, visualRect.Width), visualRect.Height),
+            _       => new Rect(visualRect.Left, workT, visualRect.Width, Math.Max(visualRect.Bottom - workT, visualRect.Height))
         };
     }
 }

@@ -147,6 +147,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private int    _handleThickness              = 8;
     [ObservableProperty] private string _handleColor                  = "#E61A1C20";
     [ObservableProperty] private string _borderAnimationPreset        = "None";
+    [ObservableProperty] private string _animationPreset              = "Fluid";
     [ObservableProperty] private bool   _dynamicContentSizing         = true;
     [ObservableProperty] private string _handleVisibilityMode         = "SmartDesktop";
     [ObservableProperty] private bool   _showDesktopAmbientGlance     = true;
@@ -223,6 +224,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             HandleThickness              = s.HandleThickness;
             HandleColor                  = s.HandleColor;
             BorderAnimationPreset        = s.BorderAnimationPreset;
+            AnimationPreset              = string.IsNullOrWhiteSpace(s.AnimationPreset) ? "Fluid" : s.AnimationPreset;
             DynamicContentSizing         = s.DynamicContentSizing;
             HandleVisibilityMode         = string.IsNullOrWhiteSpace(s.HandleVisibilityMode) ? "SmartDesktop" : s.HandleVisibilityMode;
             ShowDesktopAmbientGlance     = s.ShowDesktopAmbientGlance;
@@ -277,6 +279,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     partial void OnHandleThicknessChanged(int value)                 => ApplyAndSave();
     partial void OnHandleColorChanged(string value)                  => ApplyAndSave();
     partial void OnBorderAnimationPresetChanged(string value)        => ApplyAndSave();
+    partial void OnAnimationPresetChanged(string value)              => ApplyAndSave();
     partial void OnDynamicContentSizingChanged(bool value)           => ApplyAndSave();
     partial void OnHandleVisibilityModeChanged(string value)         => ApplyAndSave();
     partial void OnShowDesktopAmbientGlanceChanged(bool value)       => ApplyAndSave();
@@ -321,6 +324,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.HandleThickness              = HandleThickness;
         s.HandleColor                  = HandleColor;
         s.BorderAnimationPreset        = BorderAnimationPreset;
+        s.AnimationPreset              = AnimationPreset;
         s.DynamicContentSizing         = DynamicContentSizing;
         s.HandleVisibilityMode         = HandleVisibilityMode;
         s.ShowDesktopAmbientGlance     = ShowDesktopAmbientGlance;
@@ -446,6 +450,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             HandleThickness              = 8;
             HandleColor                  = "#E61A1C20";
             BorderAnimationPreset        = "None";
+            AnimationPreset              = "Fluid";
             DynamicContentSizing         = true;
             HandleVisibilityMode         = "SmartDesktop";
             ShowDesktopAmbientGlance     = true;

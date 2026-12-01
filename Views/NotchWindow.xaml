@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:services="clr-namespace:Win11Notch.Services"
         xmlns:controls="clr-namespace:Win11Notch.Views.Controls"
+        xmlns:motion="clr-namespace:Win11Notch.Core.Motion"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -1121,22 +1122,37 @@
                                              QuickActionsTemplate="{StaticResource HomeQuickActionsTemplate}"/>
     </Window.Resources>
 
-    <Grid>
+    <Canvas x:Name="MorphStage"
+            Background="{x:Null}"
+            ClipToBounds="False">
 
-        <!-- ── State 1: Idle Handle (Crafted Hairline Glass Pill & Active Mini Dynamic Island) ── -->
-        <Border x:Name="IdlePill"
+        <!-- Transparent cursor bridge connecting dock bezel edge to floating HoverCapsule -->
+        <Border x:Name="HoverBridge"
+                Background="#01000000"
+                Visibility="Collapsed"/>
+
+        <!-- Single Unified Morphing Glass Shell (Idle Pill -> Hover Capsule -> Expanded Hub) -->
+        <Border x:Name="MorphShell"
                 Background="#E61A1C20"
-                BorderBrush="#28FFFFFF"
-                BorderThickness="1"
                 CornerRadius="4"
-                Cursor="Hand"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Stretch"
-                RenderTransformOrigin="0.5,0">
-            <Border.RenderTransform>
-                <ScaleTransform x:Name="IdleScale" ScaleX="1" ScaleY="1"/>
-            </Border.RenderTransform>
+                Width="72"
+                Height="8"
+                Canvas.Left="0"
+                Canvas.Top="0"
+                Cursor="Hand">
             <Grid>
+                <!-- Synchronous clip & centering panel (zero SizeChanged 1-frame lag) -->
+                <motion:MorphClipPanel x:Name="ContentStage"
+                                       ClipRadius="4">
+
+                    <!-- ── State 1 Content: Idle Handle Bar / Active Mini Dynamic Island ── -->
+                    <Grid x:Name="IdleContentLayer"
+                          Width="72"
+                          Height="8"
+                          RenderTransformOrigin="0.5,0.5">
+                        <Grid.RenderTransform>
+                            <ScaleTransform x:Name="IdleScale" ScaleX="1" ScaleY="1"/>
+                        </Grid.RenderTransform>
                 <!-- Subtle center specular micro-line / app-mode pulse visible when minimal pill is active -->
                 <Border CornerRadius="1.5"
                         HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -1328,36 +1344,17 @@
                     </StackPanel>
                 </StackPanel>
             </Grid>
-        </Border>
 
-        <!-- ── State 2: CollapsedHover Capsule (Unified Frosted Bento Pill) ── -->
-        <Border x:Name="HoverCapsule"
-                Background="#EC1A1C20"
-                CornerRadius="21"
-                BorderBrush="#32FFFFFF"
-                BorderThickness="1"
-                Cursor="Hand"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Stretch"
-                Visibility="Collapsed"
-                RenderTransformOrigin="0.5,0">
-            <Border.RenderTransform>
-                <ScaleTransform x:Name="HoverScale" ScaleX="1" ScaleY="1"/>
-            </Border.RenderTransform>
-            <Grid>
-                <Border x:Name="HoverBorderGlow"
-                        CornerRadius="21"
-                        BorderThickness="1.5"
-                        IsHitTestVisible="False"
-                        Visibility="Collapsed"/>
-
-                <!-- Persistent Active Reminder Coral Accent Rim -->
-                <Border CornerRadius="21"
-                        BorderBrush="{Binding ActiveReminderAccentBrush}"
-                        BorderThickness="1.4"
-                        Opacity="0.72"
-                        IsHitTestVisible="False"
-                        Visibility="{Binding IsReminderAlertActive, Converter={StaticResource BoolToVis}}"/>
+            <!-- ── State 2 Content: CollapsedHover Capsule ── -->
+            <Grid x:Name="HoverContentLayer"
+                  Width="240"
+                  Height="44"
+                  Visibility="Collapsed"
+                  Opacity="0"
+                  RenderTransformOrigin="0.5,0.5">
+                <Grid.RenderTransform>
+                    <ScaleTransform x:Name="HoverScale" ScaleX="1" ScaleY="1"/>
+                </Grid.RenderTransform>
 
                 <Grid VerticalAlignment="Center" HorizontalAlignment="Stretch" Margin="10,0">
 
@@ -1554,17 +1551,12 @@
                     <StackPanel Orientation="Horizontal"
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
-                                Margin="8,0">
-                        <StackPanel.Style>
-                            <Style TargetType="StackPanel">
-                                <Setter Property="Visibility" Value="Collapsed"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsVolumeToastActive}" Value="True">
-                                        <Setter Property="Visibility" Value="Visible"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </StackPanel.Style>
+                                Margin="8,0"
+                                Visibility="Collapsed"
+                                motion:Reveal.IsOpen="{Binding IsVolumeToastActive}"
+                                motion:Reveal.SlideY="0"
+                                motion:Reveal.StartScale="0.93"
+                                motion:Reveal.DurationMs="120">
 
                         <TextBlock FontFamily="Segoe Fluent Icons" FontSize="13" Foreground="#FF5E36" VerticalAlignment="Center">
                             <TextBlock.Style>
@@ -1593,17 +1585,12 @@
                     <StackPanel Orientation="Horizontal"
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
-                                Margin="8,0">
-                        <StackPanel.Style>
-                            <Style TargetType="StackPanel">
-                                <Setter Property="Visibility" Value="Collapsed"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsPowerToastActive}" Value="True">
-                                        <Setter Property="Visibility" Value="Visible"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </StackPanel.Style>
+                                Margin="8,0"
+                                Visibility="Collapsed"
+                                motion:Reveal.IsOpen="{Binding IsPowerToastActive}"
+                                motion:Reveal.SlideY="0"
+                                motion:Reveal.StartScale="0.93"
+                                motion:Reveal.DurationMs="125">
 
                         <TextBlock FontFamily="Segoe Fluent Icons" Text="{Binding PowerToastIcon}" Foreground="{Binding PowerToastIconBrush}" FontSize="13" VerticalAlignment="Center" Margin="0,0,7,0"/>
                         <TextBlock Text="{Binding PowerToastTitle}" Foreground="White" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
@@ -1615,17 +1602,12 @@
                     <StackPanel Orientation="Horizontal"
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
-                                Margin="8,0">
-                        <StackPanel.Style>
-                            <Style TargetType="StackPanel">
-                                <Setter Property="Visibility" Value="Collapsed"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsBrightnessToastActive}" Value="True">
-                                        <Setter Property="Visibility" Value="Visible"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </StackPanel.Style>
+                                Margin="8,0"
+                                Visibility="Collapsed"
+                                motion:Reveal.IsOpen="{Binding IsBrightnessToastActive}"
+                                motion:Reveal.SlideY="0"
+                                motion:Reveal.StartScale="0.93"
+                                motion:Reveal.DurationMs="120">
 
                         <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE706;" Foreground="#FFD54F" FontSize="13.5" VerticalAlignment="Center"/>
                         <TextBlock Text="{Binding DisplayBrightness, StringFormat='{}{0}%'}"
@@ -1738,27 +1720,17 @@
 
                 </Grid>
             </Grid>
-        </Border>
 
-        <!-- ── State 3: PeekExpanded Bento Glass Hub (680 × 412 px) ────────── -->
-        <Border x:Name="ExpandedHub"
-                Background="#F01A1C20"
-                CornerRadius="22"
-                BorderBrush="#32FFFFFF"
-                BorderThickness="1"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Stretch"
-                Visibility="Collapsed"
-                RenderTransformOrigin="0.5,0">
-            <Border.RenderTransform>
-                <ScaleTransform x:Name="HubScale" ScaleX="1" ScaleY="1"/>
-            </Border.RenderTransform>
-            <Grid>
-                <Border x:Name="HubBorderGlow"
-                        CornerRadius="22"
-                        BorderThickness="1.5"
-                        IsHitTestVisible="False"
-                        Visibility="Collapsed"/>
+            <!-- ── State 3 Content: PeekExpanded Bento Glass Hub (680 × 412 px) ── -->
+            <Grid x:Name="ExpandedHubContent"
+                  Width="680"
+                  Height="412"
+                  Visibility="Collapsed"
+                  Opacity="0"
+                  RenderTransformOrigin="0.5,0.5">
+                <Grid.RenderTransform>
+                    <ScaleTransform x:Name="HubScale" ScaleX="1" ScaleY="1"/>
+                </Grid.RenderTransform>
 
                 <Grid Margin="14,12,14,10">
                     <Grid.RowDefinitions>
@@ -1767,8 +1739,10 @@
                     </Grid.RowDefinitions>
 
                     <!-- ── Top Pill Tab Navigation ────────────────────────── -->
-                    <TabControl Grid.Row="0"
+                    <TabControl x:Name="HubTabControl"
+                                Grid.Row="0"
                                 Style="{StaticResource BentoTabControl}"
+                                SelectionChanged="OnHubTabSelectionChanged"
                                 SelectedIndex="{Binding SelectedTabIndex}">
 
                         <!-- TAB 0: EDITABLE & RESIZABLE BENTO HOME DASHBOARD -->
@@ -1789,7 +1763,11 @@
                                 <!-- Sleek Edit Mode Toolbar (only visible while editing Home layout) -->
                                 <Border Grid.Row="0" Margin="4,0,4,6" Padding="8,5" CornerRadius="10"
                                         Background="#201A1D24" BorderBrush="#48FF5E36" BorderThickness="1"
-                                        Visibility="{Binding IsHomeEditMode, Converter={StaticResource BoolToVis}}">
+                                        Visibility="Collapsed"
+                                        motion:Reveal.IsOpen="{Binding IsHomeEditMode}"
+                                        motion:Reveal.SlideY="-8"
+                                        motion:Reveal.StartScale="0.96"
+                                        motion:Reveal.DurationMs="170">
                                     <DockPanel LastChildFill="True">
                                         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
                                             <Button Command="{Binding ResetHomeLayoutCommand}" ToolTip="Restore default Home layout" Cursor="Hand" FocusVisualStyle="{x:Null}" Margin="0,0,6,0">
@@ -2018,7 +1996,11 @@
                                         Background="#B00D0F14"
                                         CornerRadius="14"
                                         MouseLeftButtonDown="OnCloseHomeGalleryBackdropClick"
-                                        Visibility="{Binding IsAddHomeWidgetOpen, Converter={StaticResource BoolToVis}}">
+                                        Visibility="Collapsed"
+                                        motion:Reveal.IsOpen="{Binding IsAddHomeWidgetOpen}"
+                                        motion:Reveal.SlideY="6"
+                                        motion:Reveal.StartScale="0.94"
+                                        motion:Reveal.DurationMs="190">
                                     <Border Background="#F61A1D24" BorderBrush="#38FFFFFF" BorderThickness="1" CornerRadius="14"
                                             Padding="12,10" Margin="26,12" VerticalAlignment="Stretch">
                                         <Grid>
@@ -2240,7 +2222,11 @@
                                         <!-- Multi-Player Source Dropdown Menu -->
                                         <Border Grid.Row="0" Grid.RowSpan="4"
                                                 Tag="MenuPopup"
-                                                Visibility="{Binding IsMediaSourceMenuOpen, Converter={StaticResource BoolToVis}}"
+                                                Visibility="Collapsed"
+                                                motion:Reveal.IsOpen="{Binding IsMediaSourceMenuOpen}"
+                                                motion:Reveal.SlideY="-6"
+                                                motion:Reveal.StartScale="0.94"
+                                                motion:Reveal.DurationMs="155"
                                                 Background="#F61A1C20" BorderBrush="#38FFFFFF" BorderThickness="1" CornerRadius="10"
                                                 Padding="5" Panel.ZIndex="22" VerticalAlignment="Top" HorizontalAlignment="Right"
                                                 Margin="0,32,0,0" MinWidth="185" MaxHeight="145">
@@ -2283,7 +2269,11 @@
                                         <!-- Audio Device Dropdown Menu -->
                                         <Border Grid.Row="0" Grid.RowSpan="4"
                                                 Tag="MenuPopup"
-                                                Visibility="{Binding IsAudioDeviceMenuOpen, Converter={StaticResource BoolToVis}}"
+                                                Visibility="Collapsed"
+                                                motion:Reveal.IsOpen="{Binding IsAudioDeviceMenuOpen}"
+                                                motion:Reveal.SlideY="-6"
+                                                motion:Reveal.StartScale="0.94"
+                                                motion:Reveal.DurationMs="155"
                                                 Background="#F61A1C20" BorderBrush="#38FFFFFF" BorderThickness="1" CornerRadius="10"
                                                 Padding="5" Panel.ZIndex="20" VerticalAlignment="Top" HorizontalAlignment="Left"
                                                 Margin="0,32,0,0" MinWidth="240" MaxHeight="155">
@@ -3472,10 +3462,15 @@
 
                                         <!-- Dedicated Differentiated Event & Reminder Composer View -->
                                         <ScrollViewer Grid.Row="1"
-                                                      Visibility="{Binding IsAddingCalendarEvent, Converter={StaticResource BoolToVis}}"
+                                                      Panel.ZIndex="10"
+                                                      Visibility="Collapsed"
+                                                      motion:Reveal.IsOpen="{Binding IsAddingCalendarEvent}"
+                                                      motion:Reveal.SlideY="8"
+                                                      motion:Reveal.StartScale="0.96"
+                                                      motion:Reveal.DurationMs="145"
                                                       VerticalScrollBarVisibility="Auto"
                                                       HorizontalScrollBarVisibility="Disabled">
-                                            <Border Background="#14FFFFFF" BorderBrush="#28FFFFFF" BorderThickness="1" CornerRadius="10" Padding="9,8">
+                                            <Border Background="#F21A1D24" BorderBrush="#28FFFFFF" BorderThickness="1" CornerRadius="10" Padding="9,8">
                                                 <StackPanel>
                                                     <!-- Type Segmented Toggle + Mode Caption -->
                                                     <DockPanel Margin="0,0,0,6" LastChildFill="False">
@@ -4557,7 +4552,11 @@
 
                                                 <Border Grid.Row="0" Grid.RowSpan="3"
                                                         Tag="MenuPopup"
-                                                        Visibility="{Binding IsDriveMenuOpen, Converter={StaticResource BoolToVis}}"
+                                                        Visibility="Collapsed"
+                                                        motion:Reveal.IsOpen="{Binding IsDriveMenuOpen}"
+                                                        motion:Reveal.SlideY="-6"
+                                                        motion:Reveal.StartScale="0.94"
+                                                        motion:Reveal.DurationMs="155"
                                                         Background="#F61A1C20" BorderBrush="#38FFFFFF" BorderThickness="1" CornerRadius="10"
                                                         Padding="5" Panel.ZIndex="10" VerticalAlignment="Top" HorizontalAlignment="Right"
                                                         Margin="0,22,0,0" MinWidth="160" MaxHeight="135">
@@ -4644,7 +4643,11 @@
 
                                                 <Border Grid.Row="0" Grid.RowSpan="3"
                                                         Tag="MenuPopup"
-                                                        Visibility="{Binding IsAudioDeviceMenuOpen, Converter={StaticResource BoolToVis}}"
+                                                        Visibility="Collapsed"
+                                                        motion:Reveal.IsOpen="{Binding IsAudioDeviceMenuOpen}"
+                                                        motion:Reveal.SlideY="-6"
+                                                        motion:Reveal.StartScale="0.94"
+                                                        motion:Reveal.DurationMs="155"
                                                         Background="#F61A1C20" BorderBrush="#38FFFFFF" BorderThickness="1" CornerRadius="10"
                                                         Padding="5" Panel.ZIndex="10" VerticalAlignment="Top" HorizontalAlignment="Right"
                                                         Margin="0,22,0,0" MinWidth="175" MaxHeight="135">
@@ -5343,7 +5346,11 @@
 
                     <!-- Bottom Bar Audio Output Switcher Flyout -->
                     <Border Tag="MenuPopup"
-                            Visibility="{Binding IsBottomAudioMenuOpen, Converter={StaticResource BoolToVis}}"
+                            Visibility="Collapsed"
+                            motion:Reveal.IsOpen="{Binding IsBottomAudioMenuOpen}"
+                            motion:Reveal.SlideY="8"
+                            motion:Reveal.StartScale="0.94"
+                            motion:Reveal.DurationMs="160"
                             Background="#F61A1C20" BorderBrush="#38FFFFFF" BorderThickness="1" CornerRadius="12"
                             Padding="6" Panel.ZIndex="200" VerticalAlignment="Bottom" HorizontalAlignment="Left"
                             Margin="10,0,0,46" MinWidth="275" MaxHeight="160">
@@ -5379,7 +5386,11 @@
                     <!-- Smart Split Drag-and-Drop Overlay (Stage to Dock vs Send via Quick Share) -->
                     <Border Grid.Row="0" Grid.RowSpan="2"
                             Panel.ZIndex="300"
-                            Visibility="{Binding IsFileDragOverlayVisible, Converter={StaticResource BoolToVis}}"
+                            Visibility="Collapsed"
+                            motion:Reveal.IsOpen="{Binding IsFileDragOverlayVisible}"
+                            motion:Reveal.SlideY="0"
+                            motion:Reveal.StartScale="0.95"
+                            motion:Reveal.DurationMs="175"
                             Background="#F216181D"
                             BorderBrush="#34FFFFFF"
                             BorderThickness="1"
@@ -5501,7 +5512,30 @@
 
                 </Grid>
             </Grid>
-        </Border>
 
-    </Grid>
+                </motion:MorphClipPanel>
+
+                <!-- Unified Active Reminder Coral Rim + Border Glow + 1px Specular Rim -->
+                <Border x:Name="ReminderAccentRim"
+                        CornerRadius="21"
+                        BorderBrush="{Binding ActiveReminderAccentBrush}"
+                        BorderThickness="1.4"
+                        Opacity="0"
+                        IsHitTestVisible="False"
+                        Visibility="Collapsed"/>
+
+                <Border x:Name="MorphBorderGlow"
+                        CornerRadius="21"
+                        BorderThickness="1.5"
+                        IsHitTestVisible="False"
+                        Visibility="Collapsed"/>
+
+                <Border x:Name="MorphBorderRim"
+                        CornerRadius="4"
+                        BorderBrush="#28FFFFFF"
+                        BorderThickness="1"
+                        IsHitTestVisible="False"/>
+            </Grid>
+        </Border>
+    </Canvas>
 </Window>

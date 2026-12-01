@@ -6,7 +6,9 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using Win11Notch.Core.Motion;
 using Color = System.Windows.Media.Color;
 using PixelFormat = System.Drawing.Imaging.PixelFormat;
 
@@ -64,7 +66,11 @@ public partial class ColorLoupeWindow : Window
         BackdropImage.Source = _screenSource;
 
         SourceInitialized += OnSourceInitialized;
-        Loaded += (_, _) => UpdateLoupeAtCursor();
+        Loaded += (_, _) =>
+        {
+            UpdateLoupeAtCursor();
+            AnimateLoupeEntrance();
+        };
         MouseMove += (_, _) => UpdateLoupeAtCursor();
         MouseLeftButtonDown += OnPickClick;
         MouseRightButtonDown += (_, _) => CancelPick();
@@ -81,6 +87,30 @@ public partial class ColorLoupeWindow : Window
         SetWindowPos(hwnd, HWND_TOPMOST, _physLeft, _physTop, _physWidth, _physHeight, 0x0040 /* SWP_SHOWWINDOW */);
         Activate();
         Focus();
+    }
+
+    private void AnimateLoupeEntrance()
+    {
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            LoupeCard.Opacity = 1.0;
+            LoupeScale.ScaleX = LoupeScale.ScaleY = 1.0;
+            return;
+        }
+
+        var animOp = MotionCurves.Anim(0.0, 1.0, 110, MotionCurves.SmoothFade);
+        animOp.Completed += (_, _) =>
+        {
+            LoupeCard.BeginAnimation(OpacityProperty, null);
+            LoupeScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            LoupeScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            LoupeCard.Opacity = 1.0;
+            LoupeScale.ScaleX = LoupeScale.ScaleY = 1.0;
+        };
+
+        LoupeCard.BeginAnimation(OpacityProperty, animOp, HandoffBehavior.SnapshotAndReplace);
+        LoupeScale.BeginAnimation(ScaleTransform.ScaleXProperty, MotionCurves.Anim(0.90, 1.0, 130, MotionCurves.LiquidSettle), HandoffBehavior.SnapshotAndReplace);
+        LoupeScale.BeginAnimation(ScaleTransform.ScaleYProperty, MotionCurves.Anim(0.90, 1.0, 130, MotionCurves.LiquidSettle), HandoffBehavior.SnapshotAndReplace);
     }
 
     private void UpdateLoupeAtCursor()

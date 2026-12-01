@@ -453,10 +453,15 @@
     </Window.Resources>
 
     <!-- Outer Frosted Bento Slate Shell -->
-    <Border Background="#EC16181D"
+    <Border x:Name="SettingsShell"
+            Background="#EC16181D"
             BorderBrush="#32FFFFFF"
             BorderThickness="1"
-            CornerRadius="20">
+            CornerRadius="20"
+            RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+            <ScaleTransform x:Name="SettingsShellScale" ScaleX="1" ScaleY="1"/>
+        </Border.RenderTransform>
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="192"/>
@@ -618,7 +623,16 @@
                 </DockPanel>
 
                 <!-- Category Pages -->
-                <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedCategoryIndex}" Background="Transparent" BorderThickness="0" Padding="0">
+                <TabControl x:Name="SettingsTabControl"
+                            Grid.Row="1"
+                            SelectedIndex="{Binding SelectedCategoryIndex}"
+                            SelectionChanged="OnCategorySelectionChanged"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Padding="0">
+                    <TabControl.RenderTransform>
+                        <TranslateTransform x:Name="CategorySlideTransform" Y="0"/>
+                    </TabControl.RenderTransform>
                     <TabControl.ItemContainerStyle>
                         <Style TargetType="TabItem">
                             <Setter Property="Visibility" Value="Collapsed"/>
@@ -776,6 +790,19 @@
                                                 <ComboBoxItem Content="Breathing Glow" Tag="BreathingGlow"/>
                                                 <ComboBoxItem Content="Rainbow Chroma Wave" Tag="RainbowWave"/>
                                                 <ComboBoxItem Content="Cyberpunk Neon Glow" Tag="NeonGlow"/>
+                                            </ComboBox>
+                                        </DockPanel>
+
+                                        <DockPanel Margin="0,0,0,10">
+                                            <TextBlock Text="Window Motion Style" Foreground="White" FontSize="12" VerticalAlignment="Center"/>
+                                            <ComboBox SelectedValue="{Binding AnimationPreset}"
+                                                      SelectedValuePath="Tag"
+                                                      DockPanel.Dock="Right"
+                                                      Width="200"
+                                                      HorizontalAlignment="Right">
+                                                <ComboBoxItem Content="Fluid Spring (Recommended)" Tag="Fluid"/>
+                                                <ComboBoxItem Content="Snappy Crisp" Tag="Snappy"/>
+                                                <ComboBoxItem Content="Reduced Motion" Tag="Reduced"/>
                                             </ComboBox>
                                         </DockPanel>
 

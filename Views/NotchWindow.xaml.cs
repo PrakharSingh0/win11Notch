@@ -5,6 +5,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using Win11Notch.Core.Motion;
 using Win11Notch.Core.Settings;
 using Win11Notch.Core.State;
 using Win11Notch.Core.Win32;
@@ -15,6 +16,22 @@ namespace Win11Notch.Views;
 
 public partial class NotchWindow : Window
 {
+    public static readonly DependencyProperty PillCornerRadiusProperty =
+        DependencyProperty.Register(
+            nameof(PillCornerRadius),
+            typeof(double),
+            typeof(NotchWindow),
+            new PropertyMetadata(4.0, OnPillCornerRadiusChanged));
+
+    public double PillCornerRadius
+    {
+        get => (double)GetValue(PillCornerRadiusProperty);
+        set => SetValue(PillCornerRadiusProperty, value);
+    }
+
+    private static void OnPillCornerRadiusChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+        => ((NotchWindow)d).ApplyShellCornerRadius((double)e.NewValue);
+
     private readonly NotchViewModel           _vm;
     private readonly NotchStateMachine        _sm;
     private readonly MonitorService           _monitor;
@@ -31,10 +48,19 @@ public partial class NotchWindow : Window
     private IntPtr          _hwnd;
     private Point           _dragStartPoint;
 
-    // Animation constants — buttery Dynamic Island cubic-bezier spring curves
-    private static readonly CubicEase       DropletExpandEase  = new() { EasingMode = EasingMode.EaseOut };
-    private static readonly ExponentialEase DropletRetractEase = new() { Exponent = 3.2, EasingMode = EasingMode.EaseOut };
-    private int _animGeneration;
+    // Unified compositor shell & persistent stage bounds (zero HWND resize churn or 1-frame clip lag)
+    private readonly SolidColorBrush _shellBgBrush = new(Color.FromArgb(0xE6, 0x1A, 0x1C, 0x20));
+    private Rect       _stageHostRect;
+    private Rect       _currentVisualRect = new(0, 0, 72, 8);
+    private Rect       _currentHostRect   = new(0, 0, 72, 8);
+    private Rect       _targetVisualRect;
+    private NotchState _activeLayerState  = NotchState.Idle;
+    private NotchState _targetAnimState   = NotchState.Idle;
+    private double     _targetAnimRadius  = 4.0;
+    private Color      _targetAnimColor   = Color.FromArgb(0xE6, 0x1A, 0x1C, 0x20);
+    private bool       _hasInitialLayout;
+    private int        _animGeneration;
+    private int        _lastTabIndex;
 
     public NotchWindow(
         NotchViewModel           vm,
@@ -63,6 +89,9 @@ public partial class NotchWindow : Window
 
         DataContext = vm;
         InitializeComponent();
+
+        MorphShell.Background = _shellBgBrush;
+        _lastTabIndex = vm.SelectedTabIndex;
 
         SourceInitialized += OnSourceInitialized;
         Loaded            += OnLoaded;
@@ -116,18 +145,45 @@ public partial class NotchWindow : Window
 
     private bool _appearanceRefreshQueued;
     private bool _isInternalShelfDrag;
+    private Color _idleBgColor = Color.FromArgb(0xE6, 0x1A, 0x1C, 0x20);
 
-    private void AnimateToCurrentState()
+    private void ApplyShellCornerRadius(double r)
     {
-        if (_sm.State == NotchState.Stealth)
+        double clamped = Math.Max(0.0, r);
+        var cr = new CornerRadius(clamped);
+        MorphShell.CornerRadius        = cr;
+        MorphBorderRim.CornerRadius    = cr;
+        MorphBorderGlow.CornerRadius   = cr;
+        ReminderAccentRim.CornerRadius = cr;
+        ContentStage.ClipRadius        = clamped;
+    }
+
+    private static bool RectsAlmostEqual(Rect a, Rect b) =>
+        Math.Abs(a.Left - b.Left)     < 0.5 &&
+        Math.Abs(a.Top - b.Top)       < 0.5 &&
+        Math.Abs(a.Width - b.Width)   < 0.5 &&
+        Math.Abs(a.Height - b.Height) < 0.5;
+
+    private bool SyncWindowToActiveStage()
+    {
+        Rect stage = _monitor.ComputeActiveStageRect(_settings.Current.DockEdge, _settings.Current.TargetMonitorIndex, 18.0);
+        if (_hasInitialLayout && RectsAlmostEqual(_stageHostRect, stage))
         {
-            FinalizeVisualLayers(NotchState.Stealth);
-            Opacity = 0.0;
-            return;
+            return false;
         }
-        var (tw, th) = _monitor.GetDimensions(
+
+        _stageHostRect = stage;
+        Left   = stage.Left;
+        Top    = stage.Top;
+        Width  = stage.Width;
+        Height = stage.Height;
+        return true;
+    }
+
+    private (double Width, double Height) GetStateDimensions(NotchState state) =>
+        _monitor.GetDimensions(
             _settings.Current.DockEdge,
-            _sm.State,
+            state,
             _vm.IsMediaToastActive,
             _vm.IsVolumeToastActive,
             _vm.IsPowerToastActive,
@@ -144,29 +200,249 @@ public partial class NotchWindow : Window
             _vm.ShowDesktopAmbientPill,
             _vm.IsReminderAlertActive);
 
-        var (tl, tt) = _monitor.ComputePosition(_settings.Current.DockEdge, tw, th, _settings.Current.TargetMonitorIndex);
+    private Rect ComputeVisualRectFor(NotchState state)
+    {
+        var (tw, th) = GetStateDimensions(state);
+        return _monitor.ComputeVisualRect(
+            _settings.Current.DockEdge,
+            state,
+            tw,
+            th,
+            _settings.Current.TargetMonitorIndex);
+    }
+
+    private double CornerRadiusFor(NotchState state) => state switch
+    {
+        NotchState.CollapsedHover => 21.0,
+        NotchState.PeekExpanded   => 22.0,
+        _ => (_vm.ShowFullLiveActivity || _vm.ShowDesktopAmbientPill)
+            ? 12.0
+            : Math.Max(2.0, _settings.Current.HandleThickness / 2.0)
+    };
+
+    private Color BackgroundColorFor(NotchState state)
+    {
+        if (state == NotchState.Idle) return _idleBgColor;
+        double offset = state == NotchState.PeekExpanded ? 0.22 : 0.18;
+        double minA   = state == NotchState.PeekExpanded ? 0.70 : 0.65;
+        double maxA   = state == NotchState.PeekExpanded ? 0.97 : 0.96;
+        byte alpha = (byte)Math.Round(Math.Clamp(_settings.Current.AcrylicTintOpacity + offset, minA, maxA) * 255);
+        return Color.FromArgb(alpha, 0x1A, 0x1C, 0x20);
+    }
+
+    private Rect CaptureLiveVisualRect()
+    {
+        if (!_hasInitialLayout)
+        {
+            return ComputeVisualRectFor(_sm.State);
+        }
+
+        double shellL = Canvas.GetLeft(MorphShell);
+        double shellT = Canvas.GetTop(MorphShell);
+        if (double.IsNaN(shellL)) shellL = 0;
+        if (double.IsNaN(shellT)) shellT = 0;
+
+        double w = MorphShell.ActualWidth  > 0 ? MorphShell.ActualWidth  : (!double.IsNaN(MorphShell.Width)  ? MorphShell.Width  : _currentVisualRect.Width);
+        double h = MorphShell.ActualHeight > 0 ? MorphShell.ActualHeight : (!double.IsNaN(MorphShell.Height) ? MorphShell.Height : _currentVisualRect.Height);
+        return new Rect(_stageHostRect.Left + shellL, _stageHostRect.Top + shellT, Math.Max(1, w), Math.Max(1, h));
+    }
+
+    private void ClearShellGeometryAnimations()
+    {
+        MorphShell.BeginAnimation(Canvas.LeftProperty, null);
+        MorphShell.BeginAnimation(Canvas.TopProperty,  null);
+        MorphShell.BeginAnimation(WidthProperty,       null);
+        MorphShell.BeginAnimation(HeightProperty,      null);
+        BeginAnimation(PillCornerRadiusProperty,       null);
+        _shellBgBrush.BeginAnimation(SolidColorBrush.ColorProperty, null);
+    }
+
+    private void UpdateHoverBridge(NotchState state, Rect stageRect, Rect settledHostRect, Rect hoverVisualRect)
+    {
+        if (state != NotchState.CollapsedHover)
+        {
+            HoverBridge.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        string edge = _settings.Current.DockEdge;
+        double bx, by, bw, bh;
+        switch (edge)
+        {
+            case "Left":
+                bw = Math.Max(0, hoverVisualRect.Left - settledHostRect.Left);
+                bh = hoverVisualRect.Height;
+                bx = settledHostRect.Left - stageRect.Left;
+                by = hoverVisualRect.Top  - stageRect.Top;
+                break;
+            case "Right":
+                bw = Math.Max(0, settledHostRect.Right - hoverVisualRect.Right);
+                bh = hoverVisualRect.Height;
+                bx = hoverVisualRect.Right - stageRect.Left;
+                by = hoverVisualRect.Top   - stageRect.Top;
+                break;
+            default: // Top
+                bw = hoverVisualRect.Width;
+                bh = Math.Max(0, hoverVisualRect.Top - settledHostRect.Top);
+                bx = hoverVisualRect.Left - stageRect.Left;
+                by = settledHostRect.Top  - stageRect.Top;
+                break;
+        }
+
+        if (bw <= 0 || bh <= 0)
+        {
+            HoverBridge.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        Canvas.SetLeft(HoverBridge, bx);
+        Canvas.SetTop(HoverBridge,  by);
+        HoverBridge.Width      = bw;
+        HoverBridge.Height     = bh;
+        HoverBridge.Visibility = Visibility.Visible;
+    }
+
+    private void AnimateToCurrentState(NotchState? previousState = null)
+    {
+        NotchState targetState = _sm.State;
+        MotionTimings timings  = MotionCurves.Resolve(_settings.Current.AnimationPreset);
+
+        if (targetState == NotchState.Stealth)
+        {
+            if (_hasInitialLayout && _targetAnimState == NotchState.Stealth) return;
+
+            int stealthGen = ++_animGeneration;
+            _targetAnimState = NotchState.Stealth;
+            HoverBridge.Visibility = Visibility.Collapsed;
+
+            if (timings.IsReduced || !_hasInitialLayout)
+            {
+                SnapToState(NotchState.Stealth);
+                return;
+            }
+
+            Rect curRect = CaptureLiveVisualRect();
+            ClearShellGeometryAnimations();
+
+            Rect shrinkRect = curRect;
+            if (shrinkRect.Width > 20 && shrinkRect.Height > 12)
+            {
+                shrinkRect.Inflate(-Math.Min(16, shrinkRect.Width * 0.10), -Math.Min(10, shrinkRect.Height * 0.10));
+            }
+
+            Canvas.SetLeft(MorphShell, curRect.Left - _stageHostRect.Left);
+            Canvas.SetTop(MorphShell,  curRect.Top  - _stageHostRect.Top);
+            MorphShell.Width  = curRect.Width;
+            MorphShell.Height = curRect.Height;
+
+            PrepareVisualLayersForState(NotchState.Stealth, previousState, timings, shrinkRect);
+
+            var opAnim = MotionCurves.Anim(Opacity, 0.0, timings.FadeMs, MotionCurves.QuickCollapse);
+            opAnim.Completed += (_, _) =>
+            {
+                if (stealthGen != _animGeneration) return;
+                BeginAnimation(OpacityProperty, null);
+                ClearShellGeometryAnimations();
+                Opacity = 0.0;
+                MorphShell.Visibility = Visibility.Collapsed;
+                FinalizeVisualLayers(NotchState.Stealth);
+                ApplyBorderAnimationPreset(NotchState.Stealth);
+            };
+            BeginAnimation(OpacityProperty, opAnim, HandoffBehavior.SnapshotAndReplace);
+
+            MorphShell.BeginAnimation(Canvas.LeftProperty, MotionCurves.Anim(curRect.Left - _stageHostRect.Left, shrinkRect.Left - _stageHostRect.Left, timings.RetractMs, MotionCurves.QuickCollapse), HandoffBehavior.SnapshotAndReplace);
+            MorphShell.BeginAnimation(Canvas.TopProperty,  MotionCurves.Anim(curRect.Top  - _stageHostRect.Top,  shrinkRect.Top  - _stageHostRect.Top,  timings.RetractMs, MotionCurves.QuickCollapse), HandoffBehavior.SnapshotAndReplace);
+            MorphShell.BeginAnimation(WidthProperty,       MotionCurves.Anim(curRect.Width,  shrinkRect.Width,  timings.RetractMs, MotionCurves.QuickCollapse), HandoffBehavior.SnapshotAndReplace);
+            MorphShell.BeginAnimation(HeightProperty,      MotionCurves.Anim(curRect.Height, shrinkRect.Height, timings.RetractMs, MotionCurves.QuickCollapse), HandoffBehavior.SnapshotAndReplace);
+            return;
+        }
+
+        Rect   targetRect   = ComputeVisualRectFor(targetState);
+        double targetRadius = CornerRadiusFor(targetState);
+        Color  targetColor  = BackgroundColorFor(targetState);
+        double targetOp     = OpacityFor(targetState);
+
+        // Skip redundant re-triggers when target geometry, state, and chrome already match
+        if (_hasInitialLayout &&
+            previousState == null &&
+            MorphShell.Visibility == Visibility.Visible &&
+            _targetAnimState == targetState &&
+            RectsAlmostEqual(_targetVisualRect, targetRect) &&
+            Math.Abs(_targetAnimRadius - targetRadius) < 0.25 &&
+            _targetAnimColor == targetColor &&
+            Math.Abs(Opacity - targetOp) < 0.02)
+        {
+            return;
+        }
+
+        if (timings.IsReduced || !_hasInitialLayout)
+        {
+            SnapToState(targetState);
+            return;
+        }
+
+        Rect   startRect   = CaptureLiveVisualRect();
+        double startRadius = PillCornerRadius;
+        Color  startColor  = _shellBgBrush.Color;
+        double startWinOp  = Opacity;
 
         int gen = ++_animGeneration;
-        double curW = ActualWidth  > 0 ? ActualWidth  : Width;
-        double curH = ActualHeight > 0 ? ActualHeight : Height;
-        double curL = !double.IsNaN(Left) ? Left : tl;
-        double curT = !double.IsNaN(Top)  ? Top  : tt;
+        ClearShellGeometryAnimations();
 
-        bool isExpanding = th > curH || tw > curW;
-        var dur = TimeSpan.FromMilliseconds(
-            _sm.State == NotchState.PeekExpanded ? 240 :
-            _sm.State == NotchState.CollapsedHover ? 210 : 185);
-        IEasingFunction ease = isExpanding ? DropletExpandEase : DropletRetractEase;
+        // Ensure persistent static HWND bounds without teleporting mid-flight
+        SyncWindowToActiveStage();
+        MorphShell.Visibility = Visibility.Visible;
 
-        var animW = new DoubleAnimation(curW, tw, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
-        var animH = new DoubleAnimation(curH, th, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
-        var animL = new DoubleAnimation(curL, tl, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
-        var animT = new DoubleAnimation(curT, tt, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
-
-        double targetOp = OpacityFor(_sm.State);
-        if (Math.Abs(Opacity - targetOp) > 0.02)
+        // Emerging from Stealth or cold start -> bloom cleanly from target center
+        if (previousState == NotchState.Stealth || startWinOp < 0.05)
         {
-            var animOp = new DoubleAnimation(Opacity, targetOp, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
+            startRect = targetRect;
+            if (startRect.Width > 28 && startRect.Height > 14)
+            {
+                startRect.Inflate(-Math.Min(18, startRect.Width * 0.12), -Math.Min(12, startRect.Height * 0.12));
+            }
+            startRadius = Math.Max(4.0, targetRadius * 0.72);
+            startWinOp  = 0.0;
+        }
+
+        Rect settledHost = _monitor.ComputeSettledHostRect(_settings.Current.DockEdge, targetState, targetRect, _settings.Current.TargetMonitorIndex);
+
+        double sL = startRect.Left  - _stageHostRect.Left;
+        double sT = startRect.Top   - _stageHostRect.Top;
+        double tL = targetRect.Left - _stageHostRect.Left;
+        double tT = targetRect.Top  - _stageHostRect.Top;
+
+        Canvas.SetLeft(MorphShell, sL);
+        Canvas.SetTop(MorphShell,  sT);
+        MorphShell.Width    = startRect.Width;
+        MorphShell.Height   = startRect.Height;
+        PillCornerRadius    = startRadius;
+        _shellBgBrush.Color = startColor;
+
+        _targetAnimState    = targetState;
+        _targetVisualRect   = targetRect;
+        _targetAnimRadius   = targetRadius;
+        _targetAnimColor    = targetColor;
+        _currentVisualRect  = targetRect;
+        _currentHostRect    = settledHost;
+
+        PrepareVisualLayersForState(targetState, previousState, timings, targetRect);
+        UpdateHoverBridge(targetState, _stageHostRect, settledHost, targetRect);
+
+        // Background tint transition
+        var colorAnim = new ColorAnimation(startColor, targetColor, TimeSpan.FromMilliseconds(Math.Max(1, timings.FadeMs)))
+        {
+            EasingFunction = MotionCurves.SmoothFade,
+            FillBehavior   = FillBehavior.HoldEnd
+        };
+        _shellBgBrush.BeginAnimation(SolidColorBrush.ColorProperty, colorAnim, HandoffBehavior.SnapshotAndReplace);
+
+        // Window opacity transition
+        if (Math.Abs(startWinOp - targetOp) > 0.015)
+        {
+            Opacity = startWinOp;
+            IEasingFunction opEase = targetState == NotchState.Idle ? MotionCurves.QuickCollapse : MotionCurves.SmoothFade;
+            var animOp = MotionCurves.Anim(startWinOp, targetOp, timings.FadeMs, opEase);
             animOp.Completed += (_, _) =>
             {
                 if (gen != _animGeneration) return;
@@ -175,31 +451,62 @@ public partial class NotchWindow : Window
             };
             BeginAnimation(OpacityProperty, animOp, HandoffBehavior.SnapshotAndReplace);
         }
+        else
+        {
+            BeginAnimation(OpacityProperty, null);
+            Opacity = targetOp;
+        }
 
-        animH.Completed += (_, _) =>
+        bool isExpanding = targetRect.Width * targetRect.Height >= startRect.Width * startRect.Height;
+        int durMs = targetState switch
+        {
+            NotchState.PeekExpanded   => timings.ExpandMs,
+            NotchState.CollapsedHover => isExpanding ? timings.HoverMs : timings.RetractMs,
+            _                         => timings.RetractMs
+        };
+
+        // Keep toast width adjustments free of spring overshoot; reserve LiquidBloom for opening states
+        bool useBloom = previousState != null &&
+                        (targetState == NotchState.PeekExpanded || (targetState == NotchState.CollapsedHover && previousState == NotchState.Idle));
+        IEasingFunction ease = useBloom
+            ? MotionCurves.LiquidBloom
+            : (isExpanding ? MotionCurves.LiquidSettle : MotionCurves.QuickCollapse);
+
+        void OnMorphCompleted()
         {
             if (gen != _animGeneration) return;
-            BeginAnimation(WidthProperty,  null);
-            BeginAnimation(HeightProperty, null);
-            BeginAnimation(LeftProperty,   null);
-            BeginAnimation(TopProperty,    null);
 
-            Width  = tw;
-            Height = th;
-            Left   = tl;
-            Top    = tt;
+            ClearShellGeometryAnimations();
+            ApplyShellCornerRadius(targetRadius);
+            _shellBgBrush.Color = targetColor;
+            MorphShell.Width    = targetRect.Width;
+            MorphShell.Height   = targetRect.Height;
+            Canvas.SetLeft(MorphShell, tL);
+            Canvas.SetTop(MorphShell,  tT);
 
-            FinalizeVisualLayers(_sm.State);
-            if (_sm.State != NotchState.Stealth && _hwnd != IntPtr.Zero)
+            _currentVisualRect = targetRect;
+            _currentHostRect   = settledHost;
+            UpdateHoverBridge(targetState, _stageHostRect, settledHost, targetRect);
+            FinalizeVisualLayers(targetState);
+            UpdateHandleAppearance();
+
+            if (targetState != NotchState.Stealth && _hwnd != IntPtr.Zero)
             {
                 WindowStyleHelper.EnsureTopmost(_hwnd);
             }
-        };
+            if (previousState is NotchState.PeekExpanded or NotchState.CollapsedHover && targetState == NotchState.Idle)
+            {
+                WindowStyleHelper.TrimProcessWorkingSet();
+            }
+        }
 
-        BeginAnimation(LeftProperty,   animL, HandoffBehavior.SnapshotAndReplace);
-        BeginAnimation(TopProperty,    animT, HandoffBehavior.SnapshotAndReplace);
-        BeginAnimation(WidthProperty,  animW, HandoffBehavior.SnapshotAndReplace);
-        BeginAnimation(HeightProperty, animH, HandoffBehavior.SnapshotAndReplace);
+        MorphShell.BeginAnimation(Canvas.LeftProperty, MotionCurves.Anim(sL, tL, durMs, ease), HandoffBehavior.SnapshotAndReplace);
+        MorphShell.BeginAnimation(Canvas.TopProperty,  MotionCurves.Anim(sT, tT, durMs, ease), HandoffBehavior.SnapshotAndReplace);
+        MorphShell.BeginAnimation(WidthProperty,       MotionCurves.Anim(startRect.Width,  targetRect.Width,  durMs, ease), HandoffBehavior.SnapshotAndReplace);
+        var hAnim = MotionCurves.Anim(startRect.Height, targetRect.Height, durMs, ease);
+        hAnim.Completed += (_, _) => OnMorphCompleted();
+        MorphShell.BeginAnimation(HeightProperty, hAnim, HandoffBehavior.SnapshotAndReplace);
+        BeginAnimation(PillCornerRadiusProperty, MotionCurves.Anim(startRadius, targetRadius, durMs, ease), HandoffBehavior.SnapshotAndReplace);
     }
 
     private void OnPowerToastActiveChanged(bool isPowerToastActive)
@@ -224,7 +531,11 @@ public partial class NotchWindow : Window
 
     private void OnReminderAlertActiveChanged(bool isReminderAlertActive)
     {
-        if (_sm.State == NotchState.CollapsedHover) AnimateToCurrentState();
+        if (_sm.State == NotchState.CollapsedHover)
+        {
+            UpdateReminderAccentRim(_sm.State);
+            AnimateToCurrentState();
+        }
     }
 
     // ── Win32 setup ──────────────────────────────────────────────────────────
@@ -423,10 +734,24 @@ public partial class NotchWindow : Window
     private void OnLoaded(object? sender, RoutedEventArgs e)
     {
         UpdateHandleAppearance();
-        ApplyBorderAnimationPreset();
         _sm.SyncRestingState();
         SnapToState(_sm.State);
-        Opacity = OpacityFor(_sm.State);
+        ApplyBorderAnimationPreset(_sm.State);
+
+        var timings = MotionCurves.Resolve(_settings.Current.AnimationPreset);
+        if (!timings.IsReduced && _sm.State != NotchState.Stealth)
+        {
+            double targetOp = OpacityFor(_sm.State);
+            Opacity = 0.0;
+
+            var animOp = MotionCurves.Anim(0.0, targetOp, timings.FadeMs, MotionCurves.SmoothFade);
+            animOp.Completed += (_, _) =>
+            {
+                BeginAnimation(OpacityProperty, null);
+                Opacity = OpacityFor(_sm.State);
+            };
+            BeginAnimation(OpacityProperty, animOp, HandoffBehavior.SnapshotAndReplace);
+        }
 
         if (_settings.Current.ShowStartupGreeting)
         {
@@ -522,8 +847,7 @@ public partial class NotchWindow : Window
     private void OnStateChanged(object? sender, NotchState newState)
     {
         App.Log($"[NotchWindow] OnStateChanged: {_prevState} -> {newState}");
-        bool collapsedToIdle = (_prevState == NotchState.PeekExpanded || _prevState == NotchState.CollapsedHover)
-                               && newState == NotchState.Idle;
+        NotchState previousState = _prevState;
         _prevState = newState;
 
         // ── Focus management ──────────────────────────────────────────────
@@ -538,102 +862,143 @@ public partial class NotchWindow : Window
             WindowStyleHelper.SetNoActivate(_hwnd, true);
         }
 
-        // ── Click-through for Stealth ─────────────────────────────────────
+        // ── Click-through immediately on entering Stealth; restore immediately on leaving ─
         WindowStyleHelper.SetClickThrough(_hwnd, newState == NotchState.Stealth);
 
-        // ── Switch visual layers smoothly with droplet cross-fade ──────────
-        PrepareVisualLayersForState(newState);
+        // ── Apply border glow preset for new state (paused in Idle / Stealth) ─
         ApplyBorderAnimationPreset(newState);
 
-        // ── Animate window size, position & opacity ───────────────────────
-        AnimateToCurrentState();
+        // ── Omnidirectional liquid morph via MorphStage compositor ────────
+        AnimateToCurrentState(previousState);
 
         if (newState != NotchState.Stealth && _hwnd != IntPtr.Zero)
         {
             WindowStyleHelper.EnsureTopmost(_hwnd);
         }
-
-        var targetOpacity = OpacityFor(newState);
-        var curOpacity = Opacity;
-        var opacityEase = newState == NotchState.Idle ? DropletRetractEase : (IEasingFunction)DropletExpandEase;
-        var animOp = new DoubleAnimation(curOpacity, targetOpacity, TimeSpan.FromMilliseconds(200))
-        {
-            EasingFunction = opacityEase,
-            FillBehavior   = FillBehavior.Stop
-        };
-        animOp.Completed += (_, _) =>
-        {
-            BeginAnimation(OpacityProperty, null);
-            Opacity = targetOpacity;
-            if (collapsedToIdle)
-            {
-                WindowStyleHelper.TrimProcessWorkingSet();
-            }
-        };
-        BeginAnimation(OpacityProperty, animOp, HandoffBehavior.SnapshotAndReplace);
     }
 
-    private void PrepareVisualLayersForState(NotchState state)
+    private void UpdateReminderAccentRim(NotchState state, int fadeMs = 150)
     {
-        var fadeInDur  = TimeSpan.FromMilliseconds(180);
-        var fadeOutDur = TimeSpan.FromMilliseconds(130);
-
-        static void MorphIn(Border layer, ScaleTransform scale, TimeSpan dur, IEasingFunction ease)
+        bool show = state == NotchState.CollapsedHover && _vm.IsReminderAlertActive;
+        if (show)
         {
+            ReminderAccentRim.Visibility = Visibility.Visible;
+            var anim = MotionCurves.Anim(ReminderAccentRim.Opacity, 0.72, fadeMs, MotionCurves.SmoothFade);
+            ReminderAccentRim.BeginAnimation(OpacityProperty, anim, HandoffBehavior.SnapshotAndReplace);
+        }
+        else if (ReminderAccentRim.Visibility == Visibility.Visible)
+        {
+            var anim = MotionCurves.Anim(ReminderAccentRim.Opacity, 0.0, Math.Max(60, fadeMs / 2), MotionCurves.QuickCollapse);
+            anim.Completed += (_, _) =>
+            {
+                if (_sm.State != NotchState.CollapsedHover || !_vm.IsReminderAlertActive)
+                {
+                    ReminderAccentRim.BeginAnimation(OpacityProperty, null);
+                    ReminderAccentRim.Opacity = 0.0;
+                    ReminderAccentRim.Visibility = Visibility.Collapsed;
+                }
+            };
+            ReminderAccentRim.BeginAnimation(OpacityProperty, anim, HandoffBehavior.SnapshotAndReplace);
+        }
+    }
+
+    private void PrepareVisualLayersForState(NotchState state, NotchState? previousState, MotionTimings timings, Rect targetRect)
+    {
+        if (state == NotchState.Idle)
+        {
+            IdleContentLayer.Width  = targetRect.Width;
+            IdleContentLayer.Height = targetRect.Height;
+        }
+        else if (state == NotchState.CollapsedHover)
+        {
+            HoverContentLayer.Width  = targetRect.Width;
+            HoverContentLayer.Height = targetRect.Height;
+        }
+        else if (state == NotchState.PeekExpanded)
+        {
+            ExpandedHubContent.Width  = targetRect.Width;
+            ExpandedHubContent.Height = targetRect.Height;
+        }
+
+        // If resizing within the exact same state (e.g., volume/media toast), keep active content visible without re-fading
+        if (state == _activeLayerState && previousState == null)
+        {
+            UpdateReminderAccentRim(state, timings.FadeMs);
+            return;
+        }
+        _activeLayerState = state;
+
+        static void LayerIn(Grid layer, ScaleTransform scale, double startScale, int durMs, int beginDelayMs, IEasingFunction ease)
+        {
+            layer.IsHitTestVisible = true;
             layer.Visibility = Visibility.Visible;
             double curOp = double.IsNaN(layer.Opacity) ? 0.0 : layer.Opacity;
-            var op = new DoubleAnimation(curOp, 1.0, dur) { EasingFunction = ease };
-            layer.BeginAnimation(OpacityProperty, op, HandoffBehavior.SnapshotAndReplace);
+            double curS  = curOp <= 0.02 ? startScale : scale.ScaleX;
 
-            double curSx = scale.ScaleX <= 0.1 ? 0.90 : scale.ScaleX;
-            double curSy = scale.ScaleY <= 0.1 ? 0.86 : scale.ScaleY;
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(curSx, 1.0, dur) { EasingFunction = ease }, HandoffBehavior.SnapshotAndReplace);
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(curSy, 1.0, dur) { EasingFunction = ease }, HandoffBehavior.SnapshotAndReplace);
+            layer.BeginAnimation(OpacityProperty, MotionCurves.Anim(curOp, 1.0, durMs, MotionCurves.SmoothFade, beginTimeMs: beginDelayMs), HandoffBehavior.SnapshotAndReplace);
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, MotionCurves.Anim(curS, 1.0, durMs, ease, beginTimeMs: beginDelayMs), HandoffBehavior.SnapshotAndReplace);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, MotionCurves.Anim(curS, 1.0, durMs, ease, beginTimeMs: beginDelayMs), HandoffBehavior.SnapshotAndReplace);
         }
 
-        static void MorphOut(Border layer, ScaleTransform scale, TimeSpan dur, IEasingFunction ease)
+        static void LayerOut(Grid layer, ScaleTransform scale, double endScale, int durMs, IEasingFunction ease)
         {
+            layer.IsHitTestVisible = false;
             if (layer.Visibility != Visibility.Visible) return;
             double curOp = double.IsNaN(layer.Opacity) ? 1.0 : layer.Opacity;
-            var op = new DoubleAnimation(curOp, 0.0, dur) { EasingFunction = ease };
-            layer.BeginAnimation(OpacityProperty, op, HandoffBehavior.SnapshotAndReplace);
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(scale.ScaleX, 0.93, dur) { EasingFunction = ease }, HandoffBehavior.SnapshotAndReplace);
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(scale.ScaleY, 0.90, dur) { EasingFunction = ease }, HandoffBehavior.SnapshotAndReplace);
+            layer.BeginAnimation(OpacityProperty, MotionCurves.Anim(curOp, 0.0, durMs, ease), HandoffBehavior.SnapshotAndReplace);
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, MotionCurves.Anim(scale.ScaleX, endScale, durMs, ease), HandoffBehavior.SnapshotAndReplace);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, MotionCurves.Anim(scale.ScaleY, endScale, durMs, ease), HandoffBehavior.SnapshotAndReplace);
         }
+
+        int fastOutMs = Math.Max(70, (int)Math.Round(timings.FadeMs * 0.60));
+        int hubInMs   = Math.Max(110, (int)Math.Round(timings.ExpandMs * 0.80));
+        int hubOutMs  = Math.Max(70, (int)Math.Round(timings.RetractMs * 0.48));
 
         switch (state)
         {
             case NotchState.Idle:
-                MorphIn(IdlePill, IdleScale, fadeInDur, DropletExpandEase);
-                MorphOut(HoverCapsule, HoverScale, fadeOutDur, DropletRetractEase);
-                MorphOut(ExpandedHub, HubScale, fadeOutDur, DropletRetractEase);
+            {
+                int idleDelay = previousState == NotchState.PeekExpanded ? (int)Math.Round(timings.RetractMs * 0.40) : 0;
+                LayerIn(IdleContentLayer, IdleScale, 0.90, Math.Max(90, timings.FadeMs), idleDelay, MotionCurves.LiquidSettle);
+                LayerOut(HoverContentLayer, HoverScale, 0.88, fastOutMs, MotionCurves.QuickCollapse);
+                LayerOut(ExpandedHubContent, HubScale, 0.84, hubOutMs, MotionCurves.QuickCollapse);
                 break;
+            }
 
             case NotchState.CollapsedHover:
-                MorphIn(HoverCapsule, HoverScale, fadeInDur, DropletExpandEase);
-                MorphOut(IdlePill, IdleScale, fadeOutDur, DropletRetractEase);
-                MorphOut(ExpandedHub, HubScale, fadeOutDur, DropletRetractEase);
+            {
+                int hoverDelay = previousState == NotchState.PeekExpanded ? (int)Math.Round(timings.RetractMs * 0.34) : 0;
+                LayerIn(HoverContentLayer, HoverScale, 0.88, Math.Max(90, timings.HoverMs - 30), hoverDelay, MotionCurves.LiquidBloom);
+                LayerOut(IdleContentLayer, IdleScale, 0.90, fastOutMs, MotionCurves.QuickCollapse);
+                LayerOut(ExpandedHubContent, HubScale, 0.85, hubOutMs, MotionCurves.QuickCollapse);
                 break;
+            }
 
             case NotchState.PeekExpanded:
-                MorphIn(ExpandedHub, HubScale, fadeInDur, DropletExpandEase);
-                MorphOut(IdlePill, IdleScale, fadeOutDur, DropletRetractEase);
-                MorphOut(HoverCapsule, HoverScale, fadeOutDur, DropletRetractEase);
+            {
+                int hubDelay = previousState == NotchState.Idle ? (int)Math.Round(timings.ExpandMs * 0.16) : 20;
+                LayerIn(ExpandedHubContent, HubScale, 0.86, hubInMs, hubDelay, MotionCurves.LiquidBloom);
+                LayerOut(IdleContentLayer, IdleScale, 0.88, fastOutMs, MotionCurves.QuickCollapse);
+                LayerOut(HoverContentLayer, HoverScale, 0.88, fastOutMs, MotionCurves.QuickCollapse);
                 break;
+            }
 
             case NotchState.Stealth:
-                MorphOut(IdlePill, IdleScale, fadeOutDur, DropletRetractEase);
-                MorphOut(HoverCapsule, HoverScale, fadeOutDur, DropletRetractEase);
-                MorphOut(ExpandedHub, HubScale, fadeOutDur, DropletRetractEase);
+                LayerOut(IdleContentLayer, IdleScale, 0.88, fastOutMs, MotionCurves.QuickCollapse);
+                LayerOut(HoverContentLayer, HoverScale, 0.88, fastOutMs, MotionCurves.QuickCollapse);
+                LayerOut(ExpandedHubContent, HubScale, 0.84, fastOutMs, MotionCurves.QuickCollapse);
                 break;
         }
+
+        UpdateReminderAccentRim(state, timings.FadeMs);
     }
 
     private void FinalizeVisualLayers(NotchState state)
     {
-        IdlePill.BeginAnimation(OpacityProperty, null);
-        HoverCapsule.BeginAnimation(OpacityProperty, null);
-        ExpandedHub.BeginAnimation(OpacityProperty, null);
+        _activeLayerState = state;
+        IdleContentLayer.BeginAnimation(OpacityProperty, null);
+        HoverContentLayer.BeginAnimation(OpacityProperty, null);
+        ExpandedHubContent.BeginAnimation(OpacityProperty, null);
 
         IdleScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         IdleScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
@@ -646,13 +1011,63 @@ public partial class NotchWindow : Window
         HoverScale.ScaleX = HoverScale.ScaleY = 1.0;
         HubScale.ScaleX   = HubScale.ScaleY   = 1.0;
 
-        IdlePill.Visibility     = state == NotchState.Idle           ? Visibility.Visible : Visibility.Collapsed;
-        HoverCapsule.Visibility = state == NotchState.CollapsedHover ? Visibility.Visible : Visibility.Collapsed;
-        ExpandedHub.Visibility  = state == NotchState.PeekExpanded   ? Visibility.Visible : Visibility.Collapsed;
+        IdleContentLayer.Visibility   = state == NotchState.Idle           ? Visibility.Visible : Visibility.Collapsed;
+        HoverContentLayer.Visibility  = state == NotchState.CollapsedHover ? Visibility.Visible : Visibility.Collapsed;
+        ExpandedHubContent.Visibility = state == NotchState.PeekExpanded   ? Visibility.Visible : Visibility.Collapsed;
 
-        IdlePill.Opacity     = state == NotchState.Idle           ? 1.0 : 0.0;
-        HoverCapsule.Opacity = state == NotchState.CollapsedHover ? 1.0 : 0.0;
-        ExpandedHub.Opacity  = state == NotchState.PeekExpanded   ? 1.0 : 0.0;
+        IdleContentLayer.IsHitTestVisible   = state == NotchState.Idle;
+        HoverContentLayer.IsHitTestVisible  = state == NotchState.CollapsedHover;
+        ExpandedHubContent.IsHitTestVisible = state == NotchState.PeekExpanded;
+
+        IdleContentLayer.Opacity   = state == NotchState.Idle           ? 1.0 : 0.0;
+        HoverContentLayer.Opacity  = state == NotchState.CollapsedHover ? 1.0 : 0.0;
+        ExpandedHubContent.Opacity = state == NotchState.PeekExpanded   ? 1.0 : 0.0;
+
+        ReminderAccentRim.BeginAnimation(OpacityProperty, null);
+        bool showRem = state == NotchState.CollapsedHover && _vm.IsReminderAlertActive;
+        ReminderAccentRim.Visibility = showRem ? Visibility.Visible : Visibility.Collapsed;
+        ReminderAccentRim.Opacity    = showRem ? 0.72 : 0.0;
+    }
+
+    private void OnHubTabSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(e.OriginalSource, HubTabControl)) return;
+        int newIdx = HubTabControl.SelectedIndex;
+        if (newIdx < 0 || newIdx == _lastTabIndex) return;
+
+        int dir = newIdx > _lastTabIndex ? 1 : -1;
+        _lastTabIndex = newIdx;
+
+        if (_sm.State != NotchState.PeekExpanded) return;
+
+        var timings = MotionCurves.Resolve(_settings.Current.AnimationPreset);
+        if (timings.IsReduced) return;
+
+        if (HubTabControl.Template?.FindName("PART_SelectedContentHost", HubTabControl) is FrameworkElement host)
+        {
+            if (host.RenderTransform is not TranslateTransform tx)
+            {
+                tx = new TranslateTransform();
+                host.RenderTransform = tx;
+            }
+
+            var animSlide = MotionCurves.Anim(dir * 16.0, 0.0, timings.TabMs, MotionCurves.LiquidSettle);
+            animSlide.Completed += (_, _) =>
+            {
+                tx.BeginAnimation(TranslateTransform.XProperty, null);
+                tx.X = 0.0;
+            };
+            tx.BeginAnimation(TranslateTransform.XProperty, animSlide, HandoffBehavior.SnapshotAndReplace);
+
+            int opMs = Math.Max(80, (int)Math.Round(timings.TabMs * 0.85));
+            var animOp = MotionCurves.Anim(0.32, 1.0, opMs, MotionCurves.SmoothFade);
+            animOp.Completed += (_, _) =>
+            {
+                host.BeginAnimation(OpacityProperty, null);
+                host.Opacity = 1.0;
+            };
+            host.BeginAnimation(OpacityProperty, animOp, HandoffBehavior.SnapshotAndReplace);
+        }
     }
 
     // ── Dismiss handlers ─────────────────────────────────────────────────────
@@ -984,10 +1399,11 @@ public partial class NotchWindow : Window
             double dpiX = source?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
             double dpiY = source?.CompositionTarget?.TransformToDevice.M22 ?? 1.0;
 
-            double pxLeft   = Left * dpiX - 6;
-            double pxTop    = Top * dpiY - 6;
-            double pxRight  = (Left + ActualWidth) * dpiX + 6;
-            double pxBottom = (Top + ActualHeight) * dpiY + 6;
+            Rect bounds = _hasInitialLayout ? _currentHostRect : new Rect(Left, Top, ActualWidth, ActualHeight);
+            double pxLeft   = bounds.Left * dpiX - 6;
+            double pxTop    = bounds.Top * dpiY - 6;
+            double pxRight  = bounds.Right * dpiX + 6;
+            double pxBottom = bounds.Bottom * dpiY + 6;
             return pt.X >= pxLeft && pt.X <= pxRight && pt.Y >= pxTop && pt.Y <= pxBottom;
         }
         catch { return false; }
@@ -1276,41 +1692,54 @@ public partial class NotchWindow : Window
     public void SnapToState(NotchState state)
     {
         _animGeneration++;
-        _vm.RefreshSettingsBindings();
-        BeginAnimation(LeftProperty,    null);
-        BeginAnimation(TopProperty,     null);
-        BeginAnimation(WidthProperty,   null);
-        BeginAnimation(HeightProperty,  null);
         BeginAnimation(OpacityProperty, null);
+        ClearShellGeometryAnimations();
 
-        var (w, h) = _monitor.GetDimensions(
-            _settings.Current.DockEdge,
-            state,
-            _vm.IsMediaToastActive,
-            _vm.IsVolumeToastActive,
-            _vm.IsPowerToastActive,
-            _vm.IsMediaPlaying,
-            _vm.IsStopwatchRunning,
-            _settings.Current.HandleWidth,
-            _settings.Current.HandleThickness,
-            _settings.Current.DynamicContentSizing,
-            _settings.Current.DualActivityEnabled,
-            _vm.HasBluetoothBattery,
-            _vm.IsBrightnessToastActive,
-            _vm.HasUpcomingReminder,
-            _vm.ShowFullLiveActivity,
-            _vm.ShowDesktopAmbientPill,
-            _vm.IsReminderAlertActive);
+        SyncWindowToActiveStage();
 
-        var (l, t) = _monitor.ComputePosition(_settings.Current.DockEdge, w, h, _settings.Current.TargetMonitorIndex);
+        Rect visualRect  = ComputeVisualRectFor(state);
+        Rect settledHost = _monitor.ComputeSettledHostRect(_settings.Current.DockEdge, state, visualRect, _settings.Current.TargetMonitorIndex);
+        double radius    = CornerRadiusFor(state);
+        Color bgColor    = BackgroundColorFor(state);
 
-        Width   = w;
-        Height  = h;
-        Left    = l;
-        Top     = t;
+        if (state == NotchState.Idle)
+        {
+            IdleContentLayer.Width  = visualRect.Width;
+            IdleContentLayer.Height = visualRect.Height;
+        }
+        else if (state == NotchState.CollapsedHover)
+        {
+            HoverContentLayer.Width  = visualRect.Width;
+            HoverContentLayer.Height = visualRect.Height;
+        }
+        else if (state == NotchState.PeekExpanded)
+        {
+            ExpandedHubContent.Width  = visualRect.Width;
+            ExpandedHubContent.Height = visualRect.Height;
+        }
+
         Opacity = OpacityFor(state);
+        MorphShell.Visibility = state == NotchState.Stealth ? Visibility.Collapsed : Visibility.Visible;
 
+        Canvas.SetLeft(MorphShell, visualRect.Left - _stageHostRect.Left);
+        Canvas.SetTop(MorphShell,  visualRect.Top  - _stageHostRect.Top);
+        MorphShell.Width    = visualRect.Width;
+        MorphShell.Height   = visualRect.Height;
+        _shellBgBrush.Color = bgColor;
+        PillCornerRadius    = radius;
+        ApplyShellCornerRadius(radius);
+
+        _targetAnimState   = state;
+        _targetVisualRect  = visualRect;
+        _targetAnimRadius  = radius;
+        _targetAnimColor   = bgColor;
+        _currentVisualRect = visualRect;
+        _currentHostRect   = settledHost;
+        _hasInitialLayout  = true;
+
+        UpdateHoverBridge(state, _stageHostRect, settledHost, visualRect);
         FinalizeVisualLayers(state);
+        UpdateHandleAppearance();
         ApplyBorderAnimationPreset(state);
 
         if (state != NotchState.Stealth && _hwnd != IntPtr.Zero)
@@ -1323,46 +1752,45 @@ public partial class NotchWindow : Window
     {
         bool hasExpandedIdle = _vm.ShowFullLiveActivity || _vm.ShowDesktopAmbientPill;
 
-        // Live IPS dark-slate acrylic tint (#1A1C20) for HoverCapsule and ExpandedHub
-        byte hoverAlpha = (byte)Math.Round(Math.Clamp(_settings.Current.AcrylicTintOpacity + 0.18, 0.65, 0.96) * 255);
-        byte hubAlpha   = (byte)Math.Round(Math.Clamp(_settings.Current.AcrylicTintOpacity + 0.22, 0.70, 0.97) * 255);
-        var hoverBg = new SolidColorBrush(Color.FromArgb(hoverAlpha, 0x1A, 0x1C, 0x20));
-        hoverBg.Freeze();
-        var hubBg = new SolidColorBrush(Color.FromArgb(hubAlpha, 0x1A, 0x1C, 0x20));
-        hubBg.Freeze();
-        HoverCapsule.Background = hoverBg;
-        ExpandedHub.Background  = hubBg;
-
         try
         {
-            var converter = new BrushConverter();
-            if (converter.ConvertFromString(_settings.Current.HandleColor) is Brush brush)
+            if (ColorConverter.ConvertFromString(_settings.Current.HandleColor) is Color parsedColor)
             {
-                if (brush.CanFreeze) brush.Freeze();
-                IdlePill.Background = brush;
+                _idleBgColor = parsedColor;
+            }
+            else
+            {
+                _idleBgColor = Color.FromArgb(0xE6, 0x1A, 0x1C, 0x20);
             }
         }
         catch
         {
-            var fallback = new SolidColorBrush(Color.FromArgb(0xE6, 0x1A, 0x1C, 0x20));
-            fallback.Freeze();
-            IdlePill.Background = fallback;
+            _idleBgColor = Color.FromArgb(0xE6, 0x1A, 0x1C, 0x20);
         }
 
-        if (hasExpandedIdle)
+        if (_sm.State == NotchState.Idle)
         {
-            IdlePill.CornerRadius    = new CornerRadius(12);
-            IdlePill.BorderBrush     = (_vm.ShowFullLiveActivity && _vm.IsMediaPlaying)
-                ? _vm.MediaAccentGlowBrush
-                : NotchViewModel.CreateFrozenBrush("#40FFFFFF");
-            IdlePill.BorderThickness = new Thickness(1);
+            _shellBgBrush.Color = _idleBgColor;
+            if (hasExpandedIdle)
+            {
+                MorphBorderRim.BorderBrush = (_vm.ShowFullLiveActivity && _vm.IsMediaPlaying)
+                    ? _vm.MediaAccentGlowBrush
+                    : NotchViewModel.CreateFrozenBrush("#40FFFFFF");
+            }
+            else
+            {
+                MorphBorderRim.BorderBrush = NotchViewModel.CreateFrozenBrush("#28FFFFFF");
+            }
+            MorphBorderRim.BorderThickness = new Thickness(1);
         }
         else
         {
-            double radius = Math.Max(2.0, _settings.Current.HandleThickness / 2.0);
-            IdlePill.CornerRadius    = new CornerRadius(radius);
-            IdlePill.BorderBrush     = NotchViewModel.CreateFrozenBrush("#28FFFFFF");
-            IdlePill.BorderThickness = new Thickness(1);
+            if (_sm.State is NotchState.CollapsedHover or NotchState.PeekExpanded)
+            {
+                _shellBgBrush.Color = BackgroundColorFor(_sm.State);
+            }
+            MorphBorderRim.BorderBrush     = NotchViewModel.CreateFrozenBrush("#32FFFFFF");
+            MorphBorderRim.BorderThickness = new Thickness(1);
         }
     }
 
@@ -1372,28 +1800,19 @@ public partial class NotchWindow : Window
     {
         string preset = _settings.Current.BorderAnimationPreset;
 
-        HoverBorderGlow.BeginAnimation(OpacityProperty, null);
-        HubBorderGlow.BeginAnimation(OpacityProperty, null);
-        HoverBorderGlow.BorderBrush = null;
-        HubBorderGlow.BorderBrush   = null;
-        HoverBorderGlow.Opacity     = 1.0;
-        HubBorderGlow.Opacity       = 1.0;
-        HoverBorderGlow.BorderThickness = new Thickness(1.5);
-        HubBorderGlow.BorderThickness   = new Thickness(1.5);
+        MorphBorderGlow.BeginAnimation(OpacityProperty, null);
+        MorphBorderGlow.BorderBrush     = null;
+        MorphBorderGlow.Opacity         = 1.0;
+        MorphBorderGlow.BorderThickness = new Thickness(1.5);
 
-        bool forHover = state == NotchState.CollapsedHover;
-        bool forHub   = state == NotchState.PeekExpanded;
-
-        if (!forHover && !forHub)
+        bool active = state is NotchState.CollapsedHover or NotchState.PeekExpanded;
+        if (!active)
         {
-            HoverBorderGlow.Visibility = Visibility.Collapsed;
-            HubBorderGlow.Visibility   = Visibility.Collapsed;
+            MorphBorderGlow.Visibility = Visibility.Collapsed;
             return;
         }
 
-        Border activeGlow   = forHover ? HoverBorderGlow : HubBorderGlow;
-        Border inactiveGlow = forHover ? HubBorderGlow : HoverBorderGlow;
-        inactiveGlow.Visibility = Visibility.Collapsed;
+        Border activeGlow = MorphBorderGlow;
 
         switch (preset)
         {
@@ -1410,6 +1829,7 @@ public partial class NotchWindow : Window
                     RepeatBehavior = RepeatBehavior.Forever,
                     EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
                 };
+                Timeline.SetDesiredFrameRate(anim, 30);
                 tx.BeginAnimation(TranslateTransform.XProperty, anim);
                 break;
             }
@@ -1431,6 +1851,8 @@ public partial class NotchWindow : Window
                     RepeatBehavior = RepeatBehavior.Forever,
                     EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
                 };
+                Timeline.SetDesiredFrameRate(spin, 30);
+                Timeline.SetDesiredFrameRate(pulse, 30);
                 rotate.BeginAnimation(RotateTransform.AngleProperty, spin);
                 activeGlow.BeginAnimation(OpacityProperty, pulse);
                 break;
@@ -1446,6 +1868,7 @@ public partial class NotchWindow : Window
                 {
                     RepeatBehavior = RepeatBehavior.Forever
                 };
+                Timeline.SetDesiredFrameRate(anim, 30);
                 rotate.BeginAnimation(RotateTransform.AngleProperty, anim);
                 break;
             }
@@ -1463,6 +1886,7 @@ public partial class NotchWindow : Window
                     RepeatBehavior = RepeatBehavior.Forever,
                     EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
                 };
+                Timeline.SetDesiredFrameRate(anim, 30);
                 activeGlow.BeginAnimation(OpacityProperty, anim);
                 break;
             }
@@ -1483,6 +1907,7 @@ public partial class NotchWindow : Window
                     RepeatBehavior = RepeatBehavior.Forever,
                     EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
                 };
+                Timeline.SetDesiredFrameRate(anim, 30);
                 activeGlow.BeginAnimation(OpacityProperty, anim);
                 break;
             }

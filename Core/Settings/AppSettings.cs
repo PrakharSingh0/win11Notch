@@ -51,6 +51,9 @@ public sealed class AppSettings
     /// <summary>Border animation effect preset: "None" | "BreathingGlow" | "RainbowWave" | "NeonGlow". Default "None".</summary>
     public string BorderAnimationPreset { get; set; } = "None";
 
+    /// <summary>Motion &amp; window morph curve preset: "Fluid" | "Snappy" | "Reduced".</summary>
+    public string AnimationPreset { get; set; } = "Fluid";
+
     /// <summary>Whether CollapsedHover dynamically sizes to fit active content.</summary>
     public bool DynamicContentSizing { get; set; } = true;
 
